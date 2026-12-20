@@ -1,0 +1,1026 @@
+import SwiftUI
+import AppKit
+
+struct MainWindowView: View {
+    @ObservedObject var controller: HubAppController
+
+    private var chromeBackgroundColor: Color {
+        if let custom = controller.webChromeColor {
+            return Color(nsColor: custom)
+        }
+        return controller.webChromeIsDark
+            ? Color(red: 0.08, green: 0.08, blue: 0.09)
+            : Color(red: 0.98, green: 0.98, blue: 0.99)
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                if controller.preferences.showCompactTopBar {
+                    UnifiedTitleBar(controller: controller, backgroundColor: chromeBackgroundColor)
+                    Divider().opacity(0.45)
+                } else {
+                    ImmersiveTopStrip(controller: controller, backgroundColor: chromeBackgroundColor)
+                }
+
+                if controller.missingStagedWebKitOnMacOS12 {
+                    SafariUpdateWarningBanner()
+                    Divider().opacity(0.45)
+                }
+
+                if let check = controller.updateCheck,
+                   check.hasUpdate,
+                   !controller.dismissUpdateBanner,
+                   !controller.isUpdating {
+                    UpdateNotificationBanner(
+                        latestVersion: check.latestVersion ?? "",
+                        currentVersion: check.currentVersion,
+                        isDarkChrome: controller.webChromeIsDark,
+                        onUpdateNow: {
+                            Task { await controller.performCLIUpdate(restartHubAfter: true) }
+                        },
+                        onDismiss: {
+                            controller.dismissUpdateBanner = true
+                        }
+                    )
+                    Divider().opacity(0.45)
+                }
+
+                mainContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(chromeBackgroundColor)
+
+            if let toast = controller.toastMessage {
+                Text(toast)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.black.opacity(0.82))
+                    )
+                    .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
+                    .padding(.bottom, 18)
+                    .transition(.opacity)
+            }
+        }
+        .frame(minWidth: 900, minHeight: 620)
+        .edgesIgnoringSafeArea(.top)
+        .onAppear {
+            controller.bootstrapIfNeeded()
+        }
+        .sheet(isPresented: $controller.showSettingsSheet) {
+            SettingsSheetView(controller: controller)
+                .preferredColorScheme(controller.webIsDark.map { $0 ? .dark : .light })
+        }
+        .sheet(isPresented: $controller.showLogsSheet) {
+            LogsSheetView(controller: controller)
+                .preferredColorScheme(controller.webIsDark.map { $0 ? .dark : .light })
+        }
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        switch controller.state {
+        case .idle:
+            BrandedSplashView(
+                title: "Antigravity",
+                subtitle: "正在初始化运行环境...",
+                updateStage: nil,
+                recentLogs: Array(controller.logs.suffix(10)),
+                backgroundColor: chromeBackgroundColor,
+                isDarkChrome: controller.webChromeIsDark
+            )
+
+        case .preparingBinary(let msg):
+            BrandedSplashView(
+                title: "Antigravity",
+                subtitle: msg,
+                updateStage: nil,
+                recentLogs: Array(controller.logs.suffix(10)),
+                backgroundColor: chromeBackgroundColor,
+                isDarkChrome: controller.webChromeIsDark
+            )
+
+        case .starting:
+            BrandedSplashView(
+                title: "Antigravity",
+                subtitle: "正在启动本地工作台...",
+                updateStage: nil,
+                recentLogs: Array(controller.logs.suffix(10)),
+                backgroundColor: chromeBackgroundColor,
+                isDarkChrome: controller.webChromeIsDark
+            )
+
+        case .updating(let msg):
+            BrandedSplashView(
+                title: "正在更新内置 CLI & Hub",
+                subtitle: msg,
+                updateStage: controller.updateStage,
+                recentLogs: Array(controller.logs.suffix(12)),
+                backgroundColor: chromeBackgroundColor,
+                isDarkChrome: controller.webChromeIsDark
+            )
+
+        case .running(let url, _):
+            ZStack(alignment: .topTrailing) {
+                HubWebView(
+                    url: url,
+                    reloadToken: controller.webReloadToken,
+                    commandEvent: controller.webCommandEvent,
+                    onTitleChange: { title in
+                        controller.webPageTitle = title
+                    },
+                    onToast: { msg in
+                        controller.showToast(msg)
+                    },
+                    onContentReady: {
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            controller.webContentReady = true
+                        }
+                    },
+                    onThemeChange: { isDark, bg in
+                        controller.applyWebTheme(isDark: isDark, backgroundHexOrRGB: bg)
+                    },
+                    onFindResult: { found in
+                        controller.findMatchStatus = found ? "" : "无匹配项"
+                    }
+                )
+                .opacity(controller.webContentReady ? 1 : 0)
+
+                if controller.showFindBar && controller.webContentReady {
+                    FloatingFindBar(controller: controller)
+                        .padding(.top, 10)
+                        .padding(.trailing, 14)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                if !controller.webContentReady {
+                    BrandedSplashView(
+                        title: "Antigravity",
+                        subtitle: "正在载入工作台界面...",
+                        updateStage: nil,
+                        recentLogs: Array(controller.logs.suffix(8)),
+                        backgroundColor: chromeBackgroundColor,
+                        isDarkChrome: controller.webChromeIsDark
+                    )
+                    .transition(.opacity)
+                }
+            }
+
+        case .failed(let message):
+            ErrorRecoveryView(
+                message: message,
+                hasBinary: controller.activeBinaryURL != nil || AgyRuntimeManager.shared.hasManagedBinary,
+                onRetry: {
+                    Task { await controller.bootstrapAndStartHub() }
+                },
+                onInstallOfficial: {
+                    controller.installOfficialCLIFromScratch()
+                },
+                onLogin: {
+                    controller.openLoginInTerminal()
+                },
+                onViewLogs: {
+                    controller.showLogsSheet = true
+                }
+            )
+        }
+    }
+}
+
+// MARK: - Native Window Drag Area (for Unified Titlebar)
+
+private struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> DragNSView {
+        DragNSView()
+    }
+
+    func updateNSView(_ nsView: DragNSView, context: Context) {}
+
+    final class DragNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                window?.performZoom(nil)
+            } else {
+                window?.performDrag(with: event)
+            }
+        }
+    }
+}
+
+// MARK: - Minimal Immersive Top Strip (keeps traffic lights & drag area clear of Web UI)
+
+private struct ImmersiveTopStrip: View {
+    @ObservedObject var controller: HubAppController
+    let backgroundColor: Color
+    @State private var hovering = false
+
+    private var iconFg: Color {
+        controller.webChromeIsDark ? Color.white.opacity(0.75) : Color.black.opacity(0.6)
+    }
+
+    var body: some View {
+        ZStack {
+            WindowDragArea()
+            HStack {
+                Spacer()
+                if hovering {
+                    Button(action: {
+                        controller.preferences.showCompactTopBar = true
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "menubar.rectangle")
+                                .font(.system(size: 10.5))
+                            Text("显示顶栏")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundColor(iconFg)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(controller.webChromeIsDark ? Color.white.opacity(0.12) : Color.black.opacity(0.07))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 10)
+                    .transition(.opacity)
+                }
+            }
+        }
+        .frame(height: 28)
+        .background(backgroundColor)
+        .onHover { isHovering in
+            withAnimation(.easeInOut(duration: 0.15)) {
+                hovering = isHovering
+            }
+        }
+    }
+}
+
+// MARK: - Floating In-Page Find Bar (⌘F)
+
+private struct FloatingFindBar: View {
+    @ObservedObject var controller: HubAppController
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+
+            TextField("在页面中查找...", text: $controller.findQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .frame(width: 190)
+                .focused($isFocused)
+                .onSubmit {
+                    controller.performFind(backwards: false)
+                }
+                .onChange(of: controller.findQuery) { _ in
+                    controller.performFind(backwards: false)
+                }
+
+            if !controller.findMatchStatus.isEmpty {
+                Text(controller.findMatchStatus)
+                    .font(.system(size: 11))
+                    .foregroundColor(.orange)
+            }
+
+            Divider().frame(height: 14)
+
+            Button(action: { controller.performFind(backwards: true) }) {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.borderless)
+            .help("上一个 (⇧⌘G)")
+
+            Button(action: { controller.performFind(backwards: false) }) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.borderless)
+            .help("下一个 (⌘G)")
+
+            Button(action: { controller.closeFindBar() }) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            .buttonStyle(.borderless)
+            .keyboardShortcut(.cancelAction)
+            .help("关闭 (Esc)")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color(NSColor.controlBackgroundColor))
+                .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+        )
+        .onAppear {
+            isFocused = true
+        }
+    }
+}
+
+// MARK: - Native Popup Menu Helper (prevents SwiftUI Menu/NSPopUpButton color shift on focus/sheet change)
+
+private final class ActionMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(title: String, actionHandler: @escaping () -> Void) {
+        self.handler = actionHandler
+        super.init(title: title, action: #selector(trigger), keyEquivalent: "")
+        self.target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func trigger() {
+        handler()
+    }
+}
+
+private enum NativePopupHelper {
+    static func showMenu(_ items: [NSMenuItem]) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for item in items {
+            menu.addItem(item)
+        }
+        guard let event = NSApp.currentEvent,
+              let contentView = event.window?.contentView else {
+            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            return
+        }
+        let locInView = contentView.convert(event.locationInWindow, from: nil)
+        let popupPoint = NSPoint(x: locInView.x - 4, y: locInView.y - 12)
+        menu.popUp(positioning: nil, at: popupPoint, in: contentView)
+    }
+}
+
+// MARK: - Unified Single Titlebar (Traffic Lights + Minimal Controls)
+
+private struct UnifiedTitleBar: View {
+    @ObservedObject var controller: HubAppController
+    let backgroundColor: Color
+
+    private var statusColor: Color {
+        switch controller.state {
+        case .running: return .green
+        case .starting, .preparingBinary, .updating: return .orange
+        case .failed: return .red
+        case .idle: return .gray
+        }
+    }
+
+    private var statusTooltip: String {
+        switch controller.state {
+        case .running(_, let port): return "运行中（本地端口 \(port)）"
+        case .starting: return "正在启动服务..."
+        case .preparingBinary: return "正在准备内置 CLI..."
+        case .updating: return "正在更新 CLI & Hub..."
+        case .failed: return "服务已停止"
+        case .idle: return "空闲"
+        }
+    }
+
+    private var isDarkChrome: Bool {
+        controller.webChromeIsDark
+    }
+
+    private var primaryFg: Color {
+        isDarkChrome ? Color.white.opacity(0.92) : Color.black.opacity(0.86)
+    }
+
+    private var iconFg: Color {
+        isDarkChrome ? Color.white.opacity(0.76) : Color.black.opacity(0.62)
+    }
+
+    private var pillFill: Color {
+        isDarkChrome ? Color.white.opacity(0.11) : Color.black.opacity(0.06)
+    }
+
+    private var currentFolderName: String {
+        URL(fileURLWithPath: controller.preferences.workingDirectory).lastPathComponent
+    }
+
+    var body: some View {
+        ZStack {
+            WindowDragArea()
+
+            HStack(spacing: 10) {
+                // Leading clearance for native macOS traffic lights (close / minimize / zoom)
+                Spacer().frame(width: 72)
+
+                statusDot
+                workspaceMenu
+                versionBadge
+
+                Spacer(minLength: 16)
+
+                rightActions
+            }
+            .padding(.trailing, 12)
+        }
+        .frame(height: 38)
+        .background(backgroundColor)
+    }
+
+    private var statusDot: some View {
+        Circle()
+            .fill(statusColor)
+            .frame(width: 7.5, height: 7.5)
+            .help(statusTooltip)
+    }
+
+    private var workspaceMenu: some View {
+        Button(action: { showWorkspacePopup() }) {
+            HStack(spacing: 5) {
+                Image(systemName: "folder")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(iconFg)
+                Text(currentFolderName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(primaryFg)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundColor(iconFg.opacity(0.8))
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("切换工作目录：\(controller.preferences.workingDirectory)")
+    }
+
+    private func showWorkspacePopup() {
+        var items: [NSMenuItem] = []
+        for dir in controller.preferences.recentWorkingDirectories {
+            let name = URL(fileURLWithPath: dir).lastPathComponent
+            let title = (dir == controller.preferences.workingDirectory) ? "✓ \(name)" : "   \(name)"
+            items.append(ActionMenuItem(title: title) {
+                if dir != controller.preferences.workingDirectory {
+                    controller.switchWorkingDirectory(to: dir)
+                }
+            })
+        }
+        if !items.isEmpty {
+            items.append(.separator())
+        }
+        items.append(ActionMenuItem(title: "选择其他文件夹...") {
+            controller.chooseWorkingDirectory()
+        })
+        NativePopupHelper.showMenu(items)
+    }
+
+    private var versionBadge: some View {
+        Button(action: {
+            if controller.updateCheck?.hasUpdate == true {
+                Task { await controller.performCLIUpdate(restartHubAfter: true) }
+            } else {
+                Task { await controller.checkForCLIUpdate(userInitiated: true) }
+            }
+        }) {
+            HStack(spacing: 4) {
+                if controller.isCheckingUpdate {
+                    ProgressView()
+                        .scaleEffect(0.48)
+                        .frame(width: 10, height: 10)
+                } else if controller.updateCheck?.hasUpdate == true {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.accentColor)
+                }
+                Text(versionLabel)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundColor(controller.updateCheck?.hasUpdate == true ? .accentColor : iconFg)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(
+                        controller.updateCheck?.hasUpdate == true
+                            ? Color.accentColor.opacity(0.18)
+                            : pillFill
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .help(controller.updateCheck?.hasUpdate == true ? "发现官方新版本，点击立即更新" : "点击检查官方 CLI & Hub 更新 (⌘U)")
+    }
+
+    private var versionLabel: String {
+        if let latest = controller.updateCheck?.latestVersion, controller.updateCheck?.hasUpdate == true {
+            return "更新 v\(latest)"
+        }
+        return controller.installedVersion.isEmpty ? "CLI" : "v\(controller.installedVersion)"
+    }
+
+    private var rightActions: some View {
+        HStack(spacing: 6) {
+            Button(action: { controller.sendWebCommand(.reload) }) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(iconFg)
+                    .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("刷新页面 (⌘R)")
+
+            moreMenu
+
+            Button(action: { controller.showSettingsSheet = true }) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(iconFg)
+                    .frame(width: 26, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("设置与自动更新 (⌘,)")
+        }
+    }
+
+    private var moreMenu: some View {
+        Button(action: { showMorePopup() }) {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(iconFg)
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("更多操作")
+    }
+
+    private func showMorePopup() {
+        let items: [NSMenuItem] = [
+            ActionMenuItem(title: "页内查找... (⌘F)") { controller.openFindBar() },
+            ActionMenuItem(title: "后退 (⌘[)") { controller.sendWebCommand(.goBack) },
+            ActionMenuItem(title: "前进 (⌘])") { controller.sendWebCommand(.goForward) },
+            .separator(),
+            ActionMenuItem(title: "重启本地服务 (⇧⌘R)") { controller.restartHub() },
+            ActionMenuItem(title: "在默认浏览器中打开 (⇧⌘O)") { controller.openInDefaultBrowser() },
+            ActionMenuItem(title: "复制本地地址") { controller.copyHubURL() },
+            .separator(),
+            ActionMenuItem(title: "检查官方 CLI & Hub 更新 (⌘U)") {
+                Task { await controller.checkForCLIUpdate(userInitiated: true) }
+            },
+            ActionMenuItem(title: "登录 Google 账号 (agy login)") { controller.openLoginInTerminal() },
+            ActionMenuItem(title: "查看运行日志 (⌘L)") { controller.showLogsSheet = true },
+            .separator(),
+            ActionMenuItem(title: "隐藏顶栏进入沉浸模式 (⌥⌘T)") {
+                controller.preferences.showCompactTopBar = false
+                controller.showToast("已隐藏顶栏，按 ⌥⌘T 可随时恢复")
+            }
+        ]
+        NativePopupHelper.showMenu(items)
+    }
+}
+
+// MARK: - Safari 17 Warning Banner (for macOS 12 machines without Safari update)
+
+private struct SafariUpdateWarningBanner: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+            Text("检测到当前 macOS 12 尚未安装 Safari 17 更新，内置页面可能无法正常渲染，建议前往「系统偏好设置 → 软件更新」升级 Safari。")
+                .font(.system(size: 12))
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.12))
+    }
+}
+
+// MARK: - Update Notification Banner
+
+private struct UpdateNotificationBanner: View {
+    let latestVersion: String
+    let currentVersion: String
+    let isDarkChrome: Bool
+    let onUpdateNow: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .foregroundColor(.accentColor)
+            Text("官方 Antigravity CLI & Hub 已发布新版本 v\(latestVersion)（当前 v\(currentVersion)）")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(isDarkChrome ? Color.white.opacity(0.92) : Color.black.opacity(0.86))
+            Spacer()
+            Button("立即更新并重启") {
+                onUpdateNow()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(isDarkChrome ? Color.white.opacity(0.7) : Color.black.opacity(0.55))
+            }
+            .buttonStyle(.plain)
+            .help("稍后提醒")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(isDarkChrome ? 0.20 : 0.10))
+    }
+}
+
+// MARK: - Branded Splash & Update Progress View
+
+private struct BrandedSplashView: View {
+    let title: String
+    let subtitle: String
+    let updateStage: UpdateStage?
+    let recentLogs: [String]
+    let backgroundColor: Color
+    let isDarkChrome: Bool
+
+    @State private var showDetails: Bool = false
+
+    private var primaryFg: Color {
+        isDarkChrome ? Color.white.opacity(0.92) : Color.black.opacity(0.86)
+    }
+
+    private var secondaryFg: Color {
+        isDarkChrome ? Color.white.opacity(0.66) : Color.black.opacity(0.55)
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Spacer()
+
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 76, height: 76)
+                .shadow(color: Color.black.opacity(0.16), radius: 14, y: 6)
+
+            Text(title)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(primaryFg)
+
+            HStack(spacing: 8) {
+                ProgressView()
+                    .scaleEffect(0.65)
+                    .frame(width: 14, height: 14)
+                    .environment(\.colorScheme, isDarkChrome ? .dark : .light)
+                Text(subtitle)
+                    .font(.system(size: 13))
+                    .foregroundColor(secondaryFg)
+            }
+
+            if let stage = updateStage {
+                UpdateStageBar(currentStage: stage, isDarkChrome: isDarkChrome)
+                    .padding(.top, 4)
+            }
+
+            if !recentLogs.isEmpty {
+                VStack(spacing: 8) {
+                    Button(action: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showDetails.toggle()
+                        }
+                    }) {
+                        HStack(spacing: 4) {
+                            Text(showDetails ? "隐藏运行详情" : "查看运行详情")
+                                .font(.system(size: 11.5))
+                            Image(systemName: showDetails ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10))
+                        }
+                        .foregroundColor(secondaryFg)
+                    }
+                    .buttonStyle(.plain)
+
+                    if showDetails {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(Array(recentLogs.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(secondaryFg)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: 540, alignment: .leading)
+                        .background(isDarkChrome ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
+                        .cornerRadius(8)
+                    }
+                }
+                .padding(.top, 4)
+            }
+
+            Spacer()
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(backgroundColor)
+    }
+}
+
+private struct UpdateStageBar: View {
+    let currentStage: UpdateStage
+    let isDarkChrome: Bool
+    private let titles = ["1. 停止服务", "2. 更新 CLI & Hub", "3. 重启工作台"]
+
+    var body: some View {
+        HStack(spacing: 16) {
+            ForEach(0..<titles.count, id: \.self) { idx in
+                let isDone = idx < currentStage.rawValue
+                let isActive = idx == currentStage.rawValue
+                HStack(spacing: 5) {
+                    Image(systemName: isDone ? "checkmark.circle.fill" : (isActive ? "circle.inset.filled" : "circle"))
+                        .font(.system(size: 11.5))
+                        .foregroundColor(isDone ? .green : (isActive ? .accentColor : (isDarkChrome ? Color.white.opacity(0.4) : Color.black.opacity(0.35))))
+                    Text(titles[idx])
+                        .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                        .foregroundColor(
+                            (isActive || isDone)
+                                ? (isDarkChrome ? Color.white.opacity(0.92) : Color.black.opacity(0.86))
+                                : (isDarkChrome ? Color.white.opacity(0.55) : Color.black.opacity(0.5))
+                        )
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(isDarkChrome ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+        .cornerRadius(8)
+    }
+}
+
+// MARK: - Error Recovery View
+
+private struct ErrorRecoveryView: View {
+    let message: String
+    let hasBinary: Bool
+    let onRetry: () -> Void
+    let onInstallOfficial: () -> Void
+    let onLogin: () -> Void
+    let onViewLogs: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 38))
+                .foregroundColor(.orange)
+
+            Text("Antigravity 未能启动")
+                .font(.system(size: 18, weight: .semibold))
+
+            ScrollView {
+                Text(message)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: 580, maxHeight: 150)
+            .padding(12)
+            .background(Color(NSColor.controlBackgroundColor))
+            .cornerRadius(8)
+
+            HStack(spacing: 10) {
+                if hasBinary {
+                    Button("重试启动", action: onRetry)
+                        .buttonStyle(.borderedProminent)
+                }
+                Button(hasBinary ? "强制更新官方 CLI" : "下载官方 CLI", action: onInstallOfficial)
+                    .buttonStyle(.bordered)
+                Button("终端登录 (agy login)", action: onLogin)
+                    .buttonStyle(.bordered)
+                Button("查看完整日志", action: onViewLogs)
+                    .buttonStyle(.bordered)
+            }
+            Spacer()
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(NSColor.windowBackgroundColor))
+    }
+}
+
+// MARK: - Settings Sheet
+
+struct SettingsSheetView: View {
+    @ObservedObject var controller: HubAppController
+    @Environment(\.dismiss) private var dismiss
+    @State private var portText: String = ""
+    @State private var launchAtLogin: Bool = LaunchAtLoginManager.isEnabled
+
+    private var versionSummary: String {
+        let cli = controller.installedVersion.isEmpty ? "未安装" : "CLI v\(controller.installedVersion)"
+        if !controller.hubServerVersion.isEmpty {
+            return "\(cli) · Hub v\(controller.hubServerVersion)"
+        }
+        return cli
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Antigravity 设置")
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Button("完成") {
+                    applyPortIfValid()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    GroupBox(label: Text("内置 CLI & Hub 自动更新").font(.system(size: 13, weight: .semibold))) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("当前版本：")
+                                    .foregroundColor(.secondary)
+                                Text(versionSummary)
+                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                Spacer()
+                                Button(controller.isCheckingUpdate ? "检查中..." : "检查更新") {
+                                    Task { await controller.checkForCLIUpdate(userInitiated: true) }
+                                }
+                                .disabled(controller.isCheckingUpdate || controller.isUpdating)
+
+                                Button("立即更新") {
+                                    dismiss()
+                                    Task { await controller.performCLIUpdate(restartHubAfter: true) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(controller.isUpdating)
+                            }
+
+                            if let check = controller.updateCheck {
+                                Text(check.message)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(check.hasUpdate ? .accentColor : .secondary)
+                            }
+
+                            if let bin = controller.activeBinaryURL {
+                                Text("运行路径：\(bin.path)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                    .textSelection(.enabled)
+                            }
+
+                            Divider()
+
+                            Toggle("启动及后台定期自动检查官方 CLI & Hub 更新", isOn: $controller.preferences.autoCheckUpdates)
+                            Toggle("启动应用时若有新版自动静默更新后再进入", isOn: $controller.preferences.autoUpdateOnLaunch)
+                            Toggle("优先共享系统 ~/.local/bin/agy（否则使用应用独立托管目录）", isOn: $controller.preferences.preferSharedLocalCLI)
+
+                            HStack(spacing: 10) {
+                                Button("将内置 CLI 软链到终端 (~/.local/bin/agy)") {
+                                    controller.linkCLIToUserLocal()
+                                }
+                                Button("登录 Google 账号 (agy login)") {
+                                    controller.openLoginInTerminal()
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
+                        .padding(8)
+                    }
+
+                    GroupBox(label: Text("本地服务与桌面外观").font(.system(size: 13, weight: .semibold))) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("首选本地端口：")
+                                TextField("4400", text: $portText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 90)
+                                Text("（被占用时自动分配空闲端口）")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                            }
+
+                            HStack {
+                                Text("默认工作目录：")
+                                Text(controller.preferences.workingDirectory)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Button("选择目录...") {
+                                    controller.chooseWorkingDirectory()
+                                }
+                            }
+
+                            Toggle("关闭主窗口时隐藏到顶部菜单栏后台运行", isOn: $controller.preferences.keepRunningInMenuBar)
+                            Toggle("显示顶部融合标题栏（隐藏后按 ⌥⌘T 可恢复）", isOn: $controller.preferences.showCompactTopBar)
+                            Toggle("启用全局快捷键呼出 / 隐藏窗口（⌥⌘A）", isOn: $controller.preferences.enableGlobalHotkey)
+                                .onChange(of: controller.preferences.enableGlobalHotkey) { _ in
+                                    controller.applyGlobalHotkeyPreference()
+                                }
+                            Toggle("登录 macOS 时自动启动 Antigravity", isOn: $launchAtLogin)
+                                .onChange(of: launchAtLogin) { newValue in
+                                    if !LaunchAtLoginManager.setEnabled(newValue) {
+                                        launchAtLogin = LaunchAtLoginManager.isEnabled
+                                        controller.showToast("请先将 Antigravity.app 安装到「应用程序」再开启自启")
+                                    }
+                                }
+                        }
+                        .padding(8)
+                    }
+                }
+                .padding(18)
+            }
+        }
+        .frame(width: 560, height: 525)
+        .onAppear {
+            portText = "\(controller.preferences.preferredPort)"
+            launchAtLogin = LaunchAtLoginManager.isEnabled
+        }
+    }
+
+    private func applyPortIfValid() {
+        if let parsed = Int(portText.trimmingCharacters(in: .whitespaces)), parsed > 1024, parsed < 65535 {
+            if parsed != controller.preferences.preferredPort {
+                controller.preferences.preferredPort = parsed
+            }
+        }
+    }
+}
+
+// MARK: - Logs Sheet
+
+struct LogsSheetView: View {
+    @ObservedObject var controller: HubAppController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("运行日志 (`agy --hub` & 更新器)")
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Button("复制全部") {
+                    let text = controller.logs.joined(separator: "\n")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    controller.showToast("已复制日志到剪贴板")
+                }
+                Button("清空") {
+                    controller.clearLogs()
+                }
+                Button("关闭") {
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(controller.logs.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(12)
+            }
+            .background(Color(NSColor.textBackgroundColor))
+        }
+        .frame(width: 680, height: 440)
+    }
+}
