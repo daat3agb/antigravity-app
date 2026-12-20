@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Combine
+import WebKit
 
 struct HubPreferences: Codable, Equatable {
     var preferredPort: Int = 4400
@@ -103,6 +104,7 @@ final class HubAppController: ObservableObject {
     private var periodicUpdateTimer: Timer?
     private var toastDismissTask: Task<Void, Never>?
     private var hasBootstrapped = false
+    private var pendingLaunchDirectory: String?
 
     private let maxLogEntries = 500
     private let timeFormatter: DateFormatter = {
@@ -178,6 +180,10 @@ final class HubAppController: ObservableObject {
     func bootstrapIfNeeded() {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
+        if let pendingDir = pendingLaunchDirectory {
+            pendingLaunchDirectory = nil
+            preferences.recordWorkingDirectory(pendingDir)
+        }
         NativeNotificationManager.requestPermissionIfNeeded()
         applyGlobalHotkeyPreference()
         setupSleepWakeObserver()
@@ -449,14 +455,61 @@ final class HubAppController: ObservableObject {
 
     func switchWorkingDirectory(to path: String) {
         let normalized = (path as NSString).standardizingPath
-        guard FileManager.default.fileExists(atPath: normalized) else {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: normalized, isDirectory: &isDir) else {
             showToast("目录不存在：\(normalized)")
             return
         }
-        preferences.recordWorkingDirectory(normalized)
-        let folderName = URL(fileURLWithPath: normalized).lastPathComponent
+        let targetDir = isDir.boolValue
+            ? normalized
+            : URL(fileURLWithPath: normalized).deletingLastPathComponent().path
+
+        if !hasBootstrapped {
+            pendingLaunchDirectory = targetDir
+            preferences.recordWorkingDirectory(targetDir)
+            return
+        }
+
+        if targetDir == (preferences.workingDirectory as NSString).standardizingPath, case .running = state {
+            showToast("当前已在该工作目录：\(URL(fileURLWithPath: targetDir).lastPathComponent)")
+            return
+        }
+
+        preferences.recordWorkingDirectory(targetDir)
+        let folderName = URL(fileURLWithPath: targetDir).lastPathComponent
         showToast("已切换工作目录：\(folderName)")
         restartHub()
+    }
+
+    func clearWebCache(includeAllSiteData: Bool) {
+        let store = WKWebsiteDataStore.default()
+        let types: Set<String>
+        if includeAllSiteData {
+            types = WKWebsiteDataStore.allWebsiteDataTypes()
+        } else {
+            types = [
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+                WKWebsiteDataTypeOfflineWebApplicationCache,
+                WKWebsiteDataTypeFetchCache,
+                WKWebsiteDataTypeServiceWorkerRegistrations
+            ]
+        }
+
+        store.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
+            Task { @MainActor in
+                guard let self = self else { return }
+                if includeAllSiteData {
+                    self.appendLog("已重置全部 WebView 数据（含缓存、LocalStorage 与 Cookie），正在重启本地服务...")
+                    self.showToast("已重置全部网页数据，正在重启工作台...")
+                    self.restartHub()
+                } else {
+                    self.appendLog("已清除 WebView 网页缓存，正在刷新页面...")
+                    self.showToast("已清除网页缓存并刷新")
+                    self.sendWebCommand(.reload)
+                }
+            }
+        }
     }
 
     func applyWebTheme(isDark: Bool, backgroundHexOrRGB: String?) {

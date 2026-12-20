@@ -65,14 +65,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             win.makeKeyAndOrderFront(nil)
             win.deminiaturize(nil)
         }
+
+        let fileURLs = urls.filter { $0.isFileURL }
+        let customSchemeURLs = urls.filter { !$0.isFileURL }
+
         Task { @MainActor in
             let controller = HubAppController.shared
-            for url in urls {
-                let redacted = url.scheme.map { "\($0)://..." } ?? "callback"
-                controller.appendLog("收到系统回调链接：\(redacted)")
+            if let firstFile = fileURLs.first {
+                controller.appendLog("通过拖拽/打开方式切换目录：\(firstFile.path)")
+                controller.switchWorkingDirectory(to: firstFile.path)
             }
-            controller.sendWebCommand(.reload)
-            controller.showToast("已返回 Antigravity，正在刷新登录状态...")
+            if !customSchemeURLs.isEmpty {
+                for url in customSchemeURLs {
+                    let redacted = url.scheme.map { "\($0)://..." } ?? "callback"
+                    controller.appendLog("收到系统回调链接：\(redacted)")
+                }
+                controller.sendWebCommand(.reload)
+                controller.showToast("已返回 Antigravity，正在刷新登录状态...")
+            }
         }
     }
 

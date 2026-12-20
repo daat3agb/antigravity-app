@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct MainWindowView: View {
     @ObservedObject var controller: HubAppController
@@ -419,6 +420,8 @@ private struct UnifiedTitleBar: View {
         URL(fileURLWithPath: controller.preferences.workingDirectory).lastPathComponent
     }
 
+    @State private var isDropTargeted: Bool = false
+
     var body: some View {
         ZStack {
             WindowDragArea()
@@ -438,7 +441,23 @@ private struct UnifiedTitleBar: View {
             .padding(.trailing, 12)
         }
         .frame(height: 38)
-        .background(backgroundColor)
+        .background(isDropTargeted ? Color.accentColor.opacity(0.18) : backgroundColor)
+        .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
+            guard let provider = providers.first else { return false }
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                var droppedURL: URL?
+                if let data = item as? Data {
+                    droppedURL = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let url = item as? URL {
+                    droppedURL = url
+                }
+                guard let url = droppedURL, url.isFileURL else { return }
+                Task { @MainActor in
+                    controller.switchWorkingDirectory(to: url.path)
+                }
+            }
+            return true
+        }
     }
 
     private var statusDot: some View {
@@ -834,6 +853,7 @@ struct SettingsSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var portText: String = ""
     @State private var launchAtLogin: Bool = LaunchAtLoginManager.isEnabled
+    @State private var showResetDataConfirm: Bool = false
 
     private var versionSummary: String {
         let cli = controller.installedVersion.isEmpty ? "未安装" : "CLI v\(controller.installedVersion)"
@@ -954,6 +974,21 @@ struct SettingsSheetView: View {
                                         controller.showToast("请先将 Antigravity.app 安装到「应用程序」再开启自启")
                                     }
                                 }
+
+                            Divider()
+
+                            HStack(spacing: 10) {
+                                Button("清除网页缓存") {
+                                    controller.clearWebCache(includeAllSiteData: false)
+                                }
+                                .help("清理前端缓存并刷新页面，保留登录状态")
+
+                                Button("重置全部网页数据...") {
+                                    showResetDataConfirm = true
+                                }
+                                .help("清除所有网页缓存、LocalStorage 与登录 Cookie 并重启工作台")
+                            }
+                            .padding(.top, 2)
                         }
                         .padding(8)
                     }
@@ -961,10 +996,19 @@ struct SettingsSheetView: View {
                 .padding(18)
             }
         }
-        .frame(width: 560, height: 525)
+        .frame(width: 560, height: 575)
         .onAppear {
             portText = "\(controller.preferences.preferredPort)"
             launchAtLogin = LaunchAtLoginManager.isEnabled
+        }
+        .alert("确认重置全部网页数据？", isPresented: $showResetDataConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("确认重置", role: .destructive) {
+                dismiss()
+                controller.clearWebCache(includeAllSiteData: true)
+            }
+        } message: {
+            Text("将清除内置浏览器的所有缓存、本地存储与 Cookie 并重启工作台（不影响本地代码文件与 CLI 配置）。")
         }
     }
 
