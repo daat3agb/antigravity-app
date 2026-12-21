@@ -82,7 +82,14 @@ final class AppSelfUpdater {
         let trimmed = projectPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let candidateApp = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath)
+        let projectURL = URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath)
+        // Skip while `./release.sh` or packaging script holds `.build/.building` lock
+        let buildLock = projectURL.appendingPathComponent(".build/.building")
+        if fm.fileExists(atPath: buildLock.path) {
+            return nil
+        }
+
+        let candidateApp = projectURL
             .appendingPathComponent("dist/Antigravity.app")
             .standardizedFileURL
 

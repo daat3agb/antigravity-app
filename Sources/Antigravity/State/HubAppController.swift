@@ -17,6 +17,7 @@ struct HubPreferences: Codable, Equatable {
     var keepRunningInMenuBar: Bool = true
     var keepComputerAwake: Bool = false
     var showCompactTopBar: Bool = true
+    var showQuotaRingInTitleBar: Bool = true
     var enableGlobalHotkey: Bool = true
     var globalHotkeyPreset: GlobalHotkeyPreset = .optionCommandA
     var restoreLastConversation: Bool = true
@@ -45,6 +46,7 @@ struct HubPreferences: Codable, Equatable {
         keepRunningInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .keepRunningInMenuBar) ?? true
         keepComputerAwake = try c.decodeIfPresent(Bool.self, forKey: .keepComputerAwake) ?? false
         showCompactTopBar = try c.decodeIfPresent(Bool.self, forKey: .showCompactTopBar) ?? true
+        showQuotaRingInTitleBar = try c.decodeIfPresent(Bool.self, forKey: .showQuotaRingInTitleBar) ?? true
         enableGlobalHotkey = try c.decodeIfPresent(Bool.self, forKey: .enableGlobalHotkey) ?? true
         globalHotkeyPreset = try c.decodeIfPresent(GlobalHotkeyPreset.self, forKey: .globalHotkeyPreset) ?? .optionCommandA
         restoreLastConversation = try c.decodeIfPresent(Bool.self, forKey: .restoreLastConversation) ?? true
@@ -156,6 +158,9 @@ final class HubAppController: ObservableObject {
     @Published var isApplyingAppUpdate: Bool = false
     @Published var appUpdateStatusMessage: String = ""
     @Published var dismissAppUpdateBanner: Bool = false
+    @Published var quotaSnapshot: QuotaUsageSnapshot?
+    @Published var isRefreshingQuota: Bool = false
+    @Published var showQuotaPopover: Bool = false
     @Published var showSettingsSheet: Bool = false
     @Published var showLogsSheet: Bool = false
     @Published var showFindBar: Bool = false
@@ -175,6 +180,7 @@ final class HubAppController: ObservableObject {
     private let processManager = HubProcessManager()
     private var periodicUpdateTimer: Timer?
     private var localBuildWatchTimer: Timer?
+    private var quotaRefreshTimer: Timer?
     private var toastDismissTask: Task<Void, Never>?
     private var hasBootstrapped = false
     private var pendingLaunchDirectory: String?
@@ -259,6 +265,7 @@ final class HubAppController: ObservableObject {
         }
         setupPeriodicUpdateTimer()
         setupLocalBuildWatchTimer()
+        setupQuotaRefreshTimer()
     }
 
     func applyKeepAwakePreference() {
@@ -405,6 +412,12 @@ final class HubAppController: ObservableObject {
                     await checkForAppSelfUpdate(userInitiated: false)
                 }
             }
+            if preferences.showQuotaRingInTitleBar {
+                Task {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    await refreshQuotaUsage(userInitiated: false)
+                }
+            }
         }
     }
 
@@ -441,6 +454,8 @@ final class HubAppController: ObservableObject {
             self.periodicUpdateTimer = nil
             self.localBuildWatchTimer?.invalidate()
             self.localBuildWatchTimer = nil
+            self.quotaRefreshTimer?.invalidate()
+            self.quotaRefreshTimer = nil
         }
     }
 
@@ -554,6 +569,42 @@ final class HubAppController: ObservableObject {
     func installOfficialCLIFromScratch() {
         Task {
             await performCLIUpdate(restartHubAfter: true)
+        }
+    }
+
+    // MARK: - Model Quota Usage
+
+    func refreshQuotaUsage(userInitiated: Bool) async {
+        guard !isRefreshingQuota, !isUpdating, !isApplyingAppUpdate else { return }
+        guard let bin = activeBinaryURL else { return }
+        isRefreshingQuota = true
+        defer {
+            isRefreshingQuota = false
+            MenuBarController.shared.refreshMenu()
+        }
+
+        let snap = await QuotaUsageService.shared.fetchUsage(binaryURL: bin)
+        quotaSnapshot = snap
+        if userInitiated {
+            if let err = snap.errorMessage {
+                appendLog(err)
+                showToast("刷新额度失败，请确认已登录账号")
+            } else if let summary = snap.primaryMenuSummary {
+                showToast("额度已刷新：\(summary)")
+            }
+        }
+    }
+
+    private func setupQuotaRefreshTimer() {
+        quotaRefreshTimer?.invalidate()
+        // Quietly refresh quota every 5 minutes (lightweight, avoids rate limits)
+        quotaRefreshTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self = self,
+                      self.preferences.showQuotaRingInTitleBar,
+                      self.activeBinaryURL != nil else { return }
+                await self.refreshQuotaUsage(userInitiated: false)
+            }
         }
     }
 

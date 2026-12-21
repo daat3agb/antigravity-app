@@ -65,6 +65,12 @@ final class MenuBarController: NSObject {
         versionItem.isEnabled = false
         menu.addItem(versionItem)
 
+        if let quotaSummary = controller.quotaSnapshot?.primaryMenuSummary {
+            let quotaItem = NSMenuItem(title: "额度：\(quotaSummary)", action: nil, keyEquivalent: "")
+            quotaItem.isEnabled = false
+            menu.addItem(quotaItem)
+        }
+
         menu.addItem(.separator())
 
         let hotkeyHint = controller.preferences.enableGlobalHotkey
@@ -105,6 +111,10 @@ final class MenuBarController: NSObject {
         )
         awakeItem.target = self
         menu.addItem(awakeItem)
+
+        let refreshQuotaItem = NSMenuItem(title: "刷新模型额度", action: #selector(refreshQuota), keyEquivalent: "")
+        refreshQuotaItem.target = self
+        menu.addItem(refreshQuotaItem)
 
         let restartItem = NSMenuItem(title: "重启 Hub 服务", action: #selector(restartHub), keyEquivalent: "")
         restartItem.target = self
@@ -170,6 +180,12 @@ final class MenuBarController: NSObject {
 
     @objc private func toggleKeepAwake() {
         HubAppController.shared.toggleKeepAwake()
+    }
+
+    @objc private func refreshQuota() {
+        Task {
+            await HubAppController.shared.refreshQuotaUsage(userInitiated: true)
+        }
     }
 
     @objc private func openBrowser() {

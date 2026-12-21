@@ -428,6 +428,15 @@ private struct UnifiedTitleBar: View {
 
                 Spacer(minLength: 16)
 
+                if controller.preferences.showQuotaRingInTitleBar {
+                    QuotaTitlebarPill(
+                        controller: controller,
+                        isDarkChrome: isDarkChrome,
+                        iconFg: iconFg,
+                        pillFill: pillFill
+                    )
+                }
+
                 if let appUpdate = controller.availableAppUpdate,
                    !controller.dismissAppUpdateBanner,
                    !controller.isApplyingAppUpdate {
@@ -689,6 +698,282 @@ private struct SafariUpdateWarningBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .background(Color.orange.opacity(0.12))
+    }
+}
+
+// MARK: - Quota Circular Progress Ring Titlebar Pill & Popover Dashboard
+
+private func quotaRingColor(percent: Int, isDark: Bool) -> Color {
+    if percent >= 50 {
+        return isDark
+            ? Color(red: 0.25, green: 0.84, blue: 0.45)
+            : Color(red: 0.14, green: 0.62, blue: 0.28)
+    } else if percent >= 20 {
+        return isDark
+            ? Color(red: 1.0, green: 0.68, blue: 0.12)
+            : Color(red: 0.84, green: 0.48, blue: 0.0)
+    } else {
+        return isDark
+            ? Color(red: 1.0, green: 0.34, blue: 0.30)
+            : Color(red: 0.84, green: 0.12, blue: 0.14)
+    }
+}
+
+private struct MiniCircularProgressRing: View {
+    let fraction: Double
+    let color: Color
+    let isDark: Bool
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(
+                    isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.12),
+                    lineWidth: 2.2
+                )
+            Circle()
+                .trim(from: 0, to: CGFloat(max(0.02, min(1.0, fraction))))
+                .stroke(
+                    color,
+                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 13, height: 13)
+    }
+}
+
+private struct QuotaTitlebarPill: View {
+    @ObservedObject var controller: HubAppController
+    let isDarkChrome: Bool
+    let iconFg: Color
+    let pillFill: Color
+
+    var body: some View {
+        Button(action: {
+            controller.showQuotaPopover.toggle()
+            if controller.showQuotaPopover && controller.quotaSnapshot == nil {
+                Task { await controller.refreshQuotaUsage(userInitiated: false) }
+            }
+        }) {
+            HStack(spacing: 7) {
+                if let snap = controller.quotaSnapshot, !snap.items.isEmpty {
+                    if let fh = snap.geminiFiveHour, let wk = snap.geminiWeekly {
+                        miniMetric(prefix: "5h", item: fh)
+                        Rectangle()
+                            .fill(isDarkChrome ? Color.white.opacity(0.16) : Color.black.opacity(0.14))
+                            .frame(width: 1, height: 10)
+                        miniMetric(prefix: "周", item: wk)
+                    } else if let first = snap.items.first {
+                        miniMetric(prefix: first.windowName, item: first)
+                    }
+                } else if controller.isRefreshingQuota {
+                    ProgressView()
+                        .scaleEffect(0.48)
+                        .frame(width: 12, height: 12)
+                    Text("额度")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(iconFg)
+                } else {
+                    Image(systemName: "chart.pie")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(iconFg)
+                    Text("额度")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(iconFg)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(pillFill))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("点击查看模型额度进度圆环详情")
+        .popover(isPresented: $controller.showQuotaPopover, arrowEdge: .bottom) {
+            QuotaRingsPopoverView(controller: controller, isDarkChrome: isDarkChrome)
+                .preferredColorScheme(isDarkChrome ? .dark : .light)
+        }
+    }
+
+    private func miniMetric(prefix: String, item: QuotaRingItem) -> some View {
+        let color = quotaRingColor(percent: item.remainingPercent, isDark: isDarkChrome)
+        return HStack(spacing: 4) {
+            MiniCircularProgressRing(fraction: item.fraction, color: color, isDark: isDarkChrome)
+            Text("\(prefix) \(item.remainingPercent)%")
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundColor(item.remainingPercent < 50 ? color : iconFg)
+        }
+    }
+}
+
+private struct QuotaRingsPopoverView: View {
+    @ObservedObject var controller: HubAppController
+    let isDarkChrome: Bool
+
+    private let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "gauge.medium")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.accentColor)
+                    Text("模型额度余量")
+                        .font(.system(size: 13.5, weight: .semibold))
+                }
+                Spacer()
+                if let snap = controller.quotaSnapshot {
+                    Text(timeFormatter.string(from: snap.fetchedAt))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                }
+                Button(action: {
+                    Task { await controller.refreshQuotaUsage(userInitiated: true) }
+                }) {
+                    if controller.isRefreshingQuota {
+                        ProgressView()
+                            .scaleEffect(0.55)
+                            .frame(width: 16, height: 16)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .frame(width: 20, height: 20)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(controller.isRefreshingQuota)
+                .help("立即刷新额度")
+            }
+
+            Divider()
+
+            if let snap = controller.quotaSnapshot {
+                if !snap.items.isEmpty {
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(snap.items) { item in
+                            QuotaRingCardView(item: item, isDark: isDarkChrome)
+                        }
+                    }
+                } else if !snap.rawFallbackLines.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(snap.rawFallbackLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(8)
+                } else if let err = snap.errorMessage {
+                    Text(err)
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 16)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().scaleEffect(0.7)
+                    Text("正在从 agy usage 读取额度...")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 24)
+            }
+
+            Divider()
+
+            HStack {
+                Text("每 5 分钟后台自动刷新")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                Spacer()
+                HStack(spacing: 8) {
+                    legendDot(color: quotaRingColor(percent: 80, isDark: isDarkChrome), label: "充足")
+                    legendDot(color: quotaRingColor(percent: 35, isDark: isDarkChrome), label: "偏低")
+                    legendDot(color: quotaRingColor(percent: 10, isDark: isDarkChrome), label: "告急")
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 344)
+    }
+
+    private func legendDot(color: Color, label: String) -> some View {
+        HStack(spacing: 3) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+        }
+    }
+}
+
+private struct QuotaRingCardView: View {
+    let item: QuotaRingItem
+    let isDark: Bool
+
+    private var ringColor: Color {
+        quotaRingColor(percent: item.remainingPercent, isDark: isDark)
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .stroke(
+                        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.09),
+                        lineWidth: 6
+                    )
+                Circle()
+                    .trim(from: 0, to: CGFloat(max(0.015, item.fraction)))
+                    .stroke(
+                        ringColor,
+                        style: StrokeStyle(lineWidth: 6, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.45), value: item.remainingPercent)
+
+                VStack(spacing: 0) {
+                    Text("\(item.remainingPercent)%")
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundColor(.primary)
+                    Text("剩余")
+                        .font(.system(size: 9))
+                        .foregroundColor(.secondary)
+                }
+            }
+            .frame(width: 64, height: 64)
+
+            VStack(spacing: 2) {
+                Text("\(item.familyName) · \(item.windowName)")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Text(item.shortResetText)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035))
+        )
     }
 }
 
@@ -1046,7 +1331,7 @@ struct SettingsSheetView: View {
                 .padding(18)
             }
         }
-        .frame(width: 580, height: 520)
+        .frame(width: 580, height: 550)
         .onAppear {
             portText = "\(controller.preferences.preferredPort)"
             launchAtLogin = LaunchAtLoginManager.isEnabled
@@ -1133,6 +1418,12 @@ struct SettingsSheetView: View {
                             controller.applyKeepAwakePreference()
                         }
                     Toggle("显示顶部融合标题栏（隐藏后按 ⌥⌘T 可恢复）", isOn: $controller.preferences.showCompactTopBar)
+                    Toggle("在顶部标题栏显示模型额度进度圆环", isOn: $controller.preferences.showQuotaRingInTitleBar)
+                        .onChange(of: controller.preferences.showQuotaRingInTitleBar) { enabled in
+                            if enabled && controller.quotaSnapshot == nil {
+                                Task { await controller.refreshQuotaUsage(userInitiated: false) }
+                            }
+                        }
 
                     HStack(spacing: 10) {
                         Toggle("启用全局呼出 / 隐藏快捷键", isOn: $controller.preferences.enableGlobalHotkey)

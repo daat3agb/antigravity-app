@@ -44,6 +44,11 @@ else
     echo "==> Building VERSION $VERSION (Build $BUILD_NUM)"
 fi
 
+mkdir -p "$PROJECT_DIR/.build"
+BUILD_LOCK="$PROJECT_DIR/.build/.building"
+touch "$BUILD_LOCK"
+trap 'rm -f "$BUILD_LOCK"' EXIT
+
 APP_VERSION="$VERSION" APP_BUILD="$BUILD_NUM" "$PROJECT_DIR/build_app.sh"
 APP_VERSION="$VERSION" "$PROJECT_DIR/build_update_zip.sh"
 APP_VERSION="$VERSION" "$PROJECT_DIR/build_dmg.sh"

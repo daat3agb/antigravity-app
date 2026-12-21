@@ -38,6 +38,7 @@ SWIFT_FILES=(
     "$PROJECT_DIR/Sources/Antigravity/Services/HubProcessManager.swift"
     "$PROJECT_DIR/Sources/Antigravity/Services/UpdateManager.swift"
     "$PROJECT_DIR/Sources/Antigravity/Services/AppSelfUpdater.swift"
+    "$PROJECT_DIR/Sources/Antigravity/Services/QuotaUsageService.swift"
     "$PROJECT_DIR/Sources/Antigravity/Services/SystemIntegration.swift"
     "$PROJECT_DIR/Sources/Antigravity/Services/MenuBarController.swift"
     "$PROJECT_DIR/Sources/Antigravity/State/HubAppController.swift"
