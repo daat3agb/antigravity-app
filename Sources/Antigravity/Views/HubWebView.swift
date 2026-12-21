@@ -26,11 +26,13 @@ final class InteractiveWKWebView: WKWebView {
 struct HubWebView: NSViewRepresentable {
     let url: URL
     let reloadToken: UUID
+    let restoreRoute: String?
     let commandEvent: (id: UUID, command: WebViewCommand)?
     let onTitleChange: (String) -> Void
     let onToast: (String) -> Void
     let onContentReady: () -> Void
     let onThemeChange: (Bool, String?) -> Void
+    let onRouteChange: (String) -> Void
     let onFindResult: (Bool) -> Void
 
     func makeNSView(context: Context) -> WKWebView {
@@ -165,6 +167,33 @@ struct HubWebView: NSViewRepresentable {
                     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', scheduleReportTheme);
                 } catch(_) {}
             }
+
+            // Lightweight SPA route reporter (only fires on navigation, zero per-frame cost)
+            var lastReportedRoute = '';
+            function reportRoute() {
+                try {
+                    var route = (location.pathname || '/') + (location.search || '');
+                    if (route !== lastReportedRoute) {
+                        lastReportedRoute = route;
+                        window.webkit.messageHandlers.hubRoute.postMessage(route);
+                    }
+                } catch(_) {}
+            }
+            try {
+                var origPush = history.pushState;
+                history.pushState = function() {
+                    var ret = origPush.apply(this, arguments);
+                    reportRoute();
+                    return ret;
+                };
+                var origReplace = history.replaceState;
+                history.replaceState = function() {
+                    var ret = origReplace.apply(this, arguments);
+                    reportRoute();
+                    return ret;
+                };
+                window.addEventListener('popstate', reportRoute);
+            } catch(_) {}
         })();
         """
         let userScript = WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
@@ -172,6 +201,7 @@ struct HubWebView: NSViewRepresentable {
         config.userContentController.add(context.coordinator, name: "hubDiag")
         config.userContentController.add(context.coordinator, name: "hubTheme")
         config.userContentController.add(context.coordinator, name: "hubReady")
+        config.userContentController.add(context.coordinator, name: "hubRoute")
 
         let webView = InteractiveWKWebView(frame: .zero, configuration: config)
         // Keep WKWebView opaque (do NOT disable drawsBackground) so WebKit uses the fast
@@ -185,6 +215,8 @@ struct HubWebView: NSViewRepresentable {
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 Antigravity/1.0"
 
         context.coordinator.observeTitle(of: webView)
+        context.coordinator.webViewRef = webView
+        context.coordinator.pendingRestoreRoute = restoreRoute
         context.coordinator.lastLoadedURL = url
         context.coordinator.lastReloadToken = reloadToken
         webView.load(URLRequest(url: url))
@@ -192,16 +224,20 @@ struct HubWebView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        context.coordinator.webViewRef = webView
         context.coordinator.onTitleChange = onTitleChange
         context.coordinator.onToast = onToast
         context.coordinator.onContentReady = onContentReady
         context.coordinator.onThemeChange = onThemeChange
+        context.coordinator.onRouteChange = onRouteChange
         context.coordinator.onFindResult = onFindResult
 
         if context.coordinator.lastLoadedURL != url || context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastLoadedURL = url
             context.coordinator.lastReloadToken = reloadToken
             context.coordinator.provisionalRetryCount = 0
+            context.coordinator.pendingRestoreRoute = restoreRoute
+            context.coordinator.didAttemptRestore = false
             webView.load(URLRequest(url: url))
         }
 
@@ -242,19 +278,24 @@ struct HubWebView: NSViewRepresentable {
             onToast: onToast,
             onContentReady: onContentReady,
             onThemeChange: onThemeChange,
+            onRouteChange: onRouteChange,
             onFindResult: onFindResult
         )
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+        weak var webViewRef: WKWebView?
         var lastLoadedURL: URL?
         var lastReloadToken: UUID?
         var lastCommandID: UUID?
+        var pendingRestoreRoute: String?
+        var didAttemptRestore: Bool = false
         var provisionalRetryCount: Int = 0
         var onTitleChange: (String) -> Void
         var onToast: (String) -> Void
         var onContentReady: () -> Void
         var onThemeChange: (Bool, String?) -> Void
+        var onRouteChange: (String) -> Void
         var onFindResult: (Bool) -> Void
         private var titleObservation: NSKeyValueObservation?
         private var activeDownloads: [ObjectIdentifier: URL] = [:]
@@ -264,12 +305,14 @@ struct HubWebView: NSViewRepresentable {
             onToast: @escaping (String) -> Void,
             onContentReady: @escaping () -> Void,
             onThemeChange: @escaping (Bool, String?) -> Void,
+            onRouteChange: @escaping (String) -> Void,
             onFindResult: @escaping (Bool) -> Void
         ) {
             self.onTitleChange = onTitleChange
             self.onToast = onToast
             self.onContentReady = onContentReady
             self.onThemeChange = onThemeChange
+            self.onRouteChange = onRouteChange
             self.onFindResult = onFindResult
         }
 
@@ -284,6 +327,7 @@ struct HubWebView: NSViewRepresentable {
             case "hubReady":
                 DispatchQueue.main.async {
                     self.onContentReady()
+                    self.attemptRestoreRouteIfNeeded()
                 }
             case "hubTheme":
                 if let dict = message.body as? [String: Any], let isDark = dict["isDark"] as? Bool {
@@ -292,8 +336,45 @@ struct HubWebView: NSViewRepresentable {
                         self.onThemeChange(isDark, bg)
                     }
                 }
+            case "hubRoute":
+                if let route = message.body as? String {
+                    DispatchQueue.main.async {
+                        self.onRouteChange(route)
+                    }
+                }
             default:
                 break
+            }
+        }
+
+        private func attemptRestoreRouteIfNeeded() {
+            guard !didAttemptRestore,
+                  let route = pendingRestoreRoute,
+                  route.hasPrefix("/c/"),
+                  let webView = webViewRef else { return }
+            didAttemptRestore = true
+            pendingRestoreRoute = nil
+
+            let pathOnly = route.components(separatedBy: "?").first ?? route
+            guard let jsonRoute = try? JSONSerialization.data(withJSONObject: [route, pathOnly]),
+                  let jsonStr = String(data: jsonRoute, encoding: .utf8) else { return }
+
+            // Wait briefly for sidebar hydration, then prefer instant SPA link click with URL fallback
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                let js = """
+                (function() {
+                    if (location.pathname && location.pathname !== '/') return;
+                    var pair = \(jsonStr);
+                    var fullRoute = pair[0], pathOnly = pair[1];
+                    var link = document.querySelector('a[href="' + pathOnly + '"], a[href^="' + pathOnly + '?"]');
+                    if (link) {
+                        link.click();
+                    } else {
+                        window.location.replace(fullRoute);
+                    }
+                })();
+                """
+                webView.evaluateJavaScript(js, completionHandler: nil)
             }
         }
 

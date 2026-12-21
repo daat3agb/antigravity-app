@@ -58,6 +58,7 @@ TMPDIR=/tmp CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" swiftc \
     -framework Combine \
     -framework CoreServices \
     -framework Carbon \
+    -framework IOKit \
     -framework UserNotifications \
     -framework UniformTypeIdentifiers \
     -o "$BIN_PATH" \

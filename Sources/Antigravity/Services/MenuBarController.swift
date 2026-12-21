@@ -98,6 +98,14 @@ final class MenuBarController: NSObject {
         checkAppItem.target = self
         menu.addItem(checkAppItem)
 
+        let awakeItem = NSMenuItem(
+            title: controller.preferences.keepComputerAwake ? "✓ 防止电脑休眠（已开启）" : "防止电脑休眠",
+            action: #selector(toggleKeepAwake),
+            keyEquivalent: ""
+        )
+        awakeItem.target = self
+        menu.addItem(awakeItem)
+
         let restartItem = NSMenuItem(title: "重启 Hub 服务", action: #selector(restartHub), keyEquivalent: "")
         restartItem.target = self
         menu.addItem(restartItem)
@@ -158,6 +166,10 @@ final class MenuBarController: NSObject {
 
     @objc private func restartHub() {
         HubAppController.shared.restartHub()
+    }
+
+    @objc private func toggleKeepAwake() {
+        HubAppController.shared.toggleKeepAwake()
     }
 
     @objc private func openBrowser() {

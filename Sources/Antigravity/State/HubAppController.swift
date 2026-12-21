@@ -15,9 +15,13 @@ struct HubPreferences: Codable, Equatable {
         .appendingPathComponent("Documents/antigravity/AntigravityApp").path
     var preferSharedLocalCLI: Bool = false
     var keepRunningInMenuBar: Bool = true
+    var keepComputerAwake: Bool = false
     var showCompactTopBar: Bool = true
     var enableGlobalHotkey: Bool = true
     var globalHotkeyPreset: GlobalHotkeyPreset = .optionCommandA
+    var restoreLastConversation: Bool = true
+    var lastConversationRoute: String? = nil
+    var lastConversationWorkspace: String? = nil
     var lastKnownDarkTheme: Bool? = nil
     var lastKnownChromeRGB: String? = nil
 
@@ -39,9 +43,13 @@ struct HubPreferences: Codable, Equatable {
         localSourceProjectPath = try c.decodeIfPresent(String.self, forKey: .localSourceProjectPath) ?? "\(home)/Documents/antigravity/AntigravityApp"
         preferSharedLocalCLI = try c.decodeIfPresent(Bool.self, forKey: .preferSharedLocalCLI) ?? false
         keepRunningInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .keepRunningInMenuBar) ?? true
+        keepComputerAwake = try c.decodeIfPresent(Bool.self, forKey: .keepComputerAwake) ?? false
         showCompactTopBar = try c.decodeIfPresent(Bool.self, forKey: .showCompactTopBar) ?? true
         enableGlobalHotkey = try c.decodeIfPresent(Bool.self, forKey: .enableGlobalHotkey) ?? true
         globalHotkeyPreset = try c.decodeIfPresent(GlobalHotkeyPreset.self, forKey: .globalHotkeyPreset) ?? .optionCommandA
+        restoreLastConversation = try c.decodeIfPresent(Bool.self, forKey: .restoreLastConversation) ?? true
+        lastConversationRoute = try c.decodeIfPresent(String.self, forKey: .lastConversationRoute)
+        lastConversationWorkspace = try c.decodeIfPresent(String.self, forKey: .lastConversationWorkspace)
         lastKnownDarkTheme = try c.decodeIfPresent(Bool.self, forKey: .lastKnownDarkTheme)
         lastKnownChromeRGB = try c.decodeIfPresent(String.self, forKey: .lastKnownChromeRGB)
     }
@@ -244,12 +252,51 @@ final class HubAppController: ObservableObject {
         }
         NativeNotificationManager.requestPermissionIfNeeded()
         applyGlobalHotkeyPreference()
+        applyKeepAwakePreference()
         setupSleepWakeObserver()
         Task {
             await bootstrapAndStartHub()
         }
         setupPeriodicUpdateTimer()
         setupLocalBuildWatchTimer()
+    }
+
+    func applyKeepAwakePreference() {
+        KeepAwakeManager.shared.setEnabled(preferences.keepComputerAwake)
+        MenuBarController.shared.refreshMenu()
+    }
+
+    func toggleKeepAwake() {
+        preferences.keepComputerAwake.toggle()
+        applyKeepAwakePreference()
+        showToast(preferences.keepComputerAwake ? "已开启防休眠（系统空闲不自动睡眠）" : "已关闭防休眠")
+    }
+
+    var routeToRestoreOnBoot: String? {
+        guard preferences.restoreLastConversation,
+              let route = preferences.lastConversationRoute,
+              route.hasPrefix("/c/"),
+              let savedWorkspace = preferences.lastConversationWorkspace else {
+            return nil
+        }
+        let currentStd = (preferences.workingDirectory as NSString).standardizingPath
+        let savedStd = (savedWorkspace as NSString).standardizingPath
+        return currentStd == savedStd ? route : nil
+    }
+
+    func recordWebRoute(_ route: String) {
+        if route.hasPrefix("/c/") {
+            let currentStd = (preferences.workingDirectory as NSString).standardizingPath
+            if preferences.lastConversationRoute != route || preferences.lastConversationWorkspace != currentStd {
+                preferences.lastConversationRoute = route
+                preferences.lastConversationWorkspace = currentStd
+            }
+        } else if route == "/" {
+            // Only clear if user explicitly navigated back to home after page was ready
+            if webContentReady && preferences.lastConversationRoute != nil {
+                preferences.lastConversationRoute = nil
+            }
+        }
     }
 
     func applyGlobalHotkeyPreference() {

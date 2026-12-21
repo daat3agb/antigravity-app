@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import Carbon
 import UserNotifications
+import IOKit.pwr_mgt
 
 // MARK: - Global Hotkey Manager (Customizable Presets)
 
@@ -163,6 +164,48 @@ enum LaunchAtLoginManager {
         } catch {
             return false
         }
+    }
+}
+
+// MARK: - Keep Computer Awake (IOKit IOPMAssertion)
+
+/// Prevents idle macOS system sleep while enabled (for long-running Agent tasks / `/goal`).
+/// Automatically releases the power assertion on disable or process termination.
+final class KeepAwakeManager {
+    static let shared = KeepAwakeManager()
+
+    private var assertionID: IOPMAssertionID = 0
+    private var isActive = false
+
+    private init() {}
+
+    func setEnabled(_ enabled: Bool) {
+        if enabled {
+            enable()
+        } else {
+            disable()
+        }
+    }
+
+    private func enable() {
+        guard !isActive else { return }
+        let reason = "Antigravity keeping system awake for active agent tasks" as CFString
+        let status = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            reason,
+            &assertionID
+        )
+        if status == kIOReturnSuccess {
+            isActive = true
+        }
+    }
+
+    func disable() {
+        guard isActive else { return }
+        IOPMAssertionRelease(assertionID)
+        assertionID = 0
+        isActive = false
     }
 }
 

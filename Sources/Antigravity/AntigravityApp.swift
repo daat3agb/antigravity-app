@@ -107,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         GlobalHotkeyManager.shared.unregister()
+        KeepAwakeManager.shared.disable()
         // Ensure child `agy --hub` process is always cleanly terminated on quit
         HubAppController.shared.shutdownSync()
     }

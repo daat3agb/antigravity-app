@@ -143,6 +143,7 @@ struct MainWindowView: View {
                 HubWebView(
                     url: url,
                     reloadToken: controller.webReloadToken,
+                    restoreRoute: controller.routeToRestoreOnBoot,
                     commandEvent: controller.webCommandEvent,
                     onTitleChange: { title in
                         controller.webPageTitle = title
@@ -157,6 +158,9 @@ struct MainWindowView: View {
                     },
                     onThemeChange: { isDark, bg in
                         controller.applyWebTheme(isDark: isDark, backgroundHexOrRGB: bg)
+                    },
+                    onRouteChange: { route in
+                        controller.recordWebRoute(route)
                     },
                     onFindResult: { found in
                         controller.findMatchStatus = found ? "" : "无匹配项"
@@ -1034,7 +1038,7 @@ struct SettingsSheetView: View {
                 .padding(18)
             }
         }
-        .frame(width: 580, height: 470)
+        .frame(width: 580, height: 520)
         .onAppear {
             portText = "\(controller.preferences.preferredPort)"
             launchAtLogin = LaunchAtLoginManager.isEnabled
@@ -1115,6 +1119,11 @@ struct SettingsSheetView: View {
             GroupBox(label: Text("窗口、快捷键与启动").font(.system(size: 13, weight: .semibold))) {
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle("关闭主窗口时隐藏到顶部菜单栏后台运行", isOn: $controller.preferences.keepRunningInMenuBar)
+                    Toggle("重启或自更新后自动回到上次打开的对话", isOn: $controller.preferences.restoreLastConversation)
+                    Toggle("防止电脑自动休眠（适合运行长耗时 Agent 任务）", isOn: $controller.preferences.keepComputerAwake)
+                        .onChange(of: controller.preferences.keepComputerAwake) { _ in
+                            controller.applyKeepAwakePreference()
+                        }
                     Toggle("显示顶部融合标题栏（隐藏后按 ⌥⌘T 可恢复）", isOn: $controller.preferences.showCompactTopBar)
 
                     HStack(spacing: 10) {

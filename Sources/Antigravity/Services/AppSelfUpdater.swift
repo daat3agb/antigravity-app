@@ -42,6 +42,25 @@ final class AppSelfUpdater {
         Bundle.main.bundleURL
     }
 
+    var currentArch: String {
+        #if arch(arm64)
+        return "arm64"
+        #else
+        return "x86_64"
+        #endif
+    }
+
+    private func assetMatchesCurrentArch(_ lowerName: String) -> Bool {
+        if lowerName.contains("universal") { return true }
+        let hasArm = lowerName.contains("arm64") || lowerName.contains("aarch64")
+        let hasX86 = lowerName.contains("x86_64") || lowerName.contains("amd64") || lowerName.contains("intel")
+        if currentArch == "arm64" {
+            return hasArm || !hasX86
+        } else {
+            return hasX86 || !hasArm
+        }
+    }
+
     var isRunningFromAppBundle: Bool {
         currentAppBundleURL.pathExtension.lowercased() == "app"
     }
@@ -159,7 +178,7 @@ final class AppSelfUpdater {
             let body = (root["body"] as? String) ?? ""
             let assets = (root["assets"] as? [[String: Any]]) ?? []
 
-            // Prefer lightweight shell-only .zip asset (~1.2 MB) for instant in-app update
+            // Prefer lightweight shell-only .zip asset (~1.2 MB) matching current CPU arch for instant in-app update
             var chosenURL: URL?
             var chosenName = ""
             var chosenIsZip = false
@@ -169,7 +188,7 @@ final class AppSelfUpdater {
                       let dlStr = asset["browser_download_url"] as? String,
                       let dlURL = URL(string: dlStr) else { continue }
                 let lower = name.lowercased()
-                if lower.hasSuffix(".zip") && lower.contains("update") {
+                if lower.hasSuffix(".zip") && lower.contains("update") && assetMatchesCurrentArch(lower) {
                     chosenURL = dlURL
                     chosenName = name
                     chosenIsZip = true
@@ -177,13 +196,14 @@ final class AppSelfUpdater {
                 }
             }
 
-            // Fallback to any .zip or .dmg asset
+            // Fallback to any arch-compatible .zip or .dmg asset
             if chosenURL == nil {
                 for asset in assets {
                     guard let name = asset["name"] as? String,
                           let dlStr = asset["browser_download_url"] as? String,
                           let dlURL = URL(string: dlStr) else { continue }
                     let lower = name.lowercased()
+                    guard assetMatchesCurrentArch(lower) else { continue }
                     if lower.hasSuffix(".zip") {
                         chosenURL = dlURL
                         chosenName = name
