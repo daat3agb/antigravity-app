@@ -2,6 +2,21 @@ import SwiftUI
 import WebKit
 import AppKit
 
+/// WKWebView subclass that ensures clicks immediately register even when activating
+/// the window from another app or returning from a sheet/menu (fixes "first click ignored").
+final class InteractiveWKWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if window?.firstResponder !== self {
+            window?.makeFirstResponder(self)
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 /// Hardened native WKWebView wrapper tailored for `agy --hub`:
 /// - External & Google OAuth links automatically open in the user's default browser
 /// - Native macOS Open Panel for `<input type="file">` uploads
@@ -24,7 +39,9 @@ struct HubWebView: NSViewRepresentable {
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
-        // Capture frontend JS errors, theme changes (dark/light + background), and first paint
+        // Capture frontend JS errors, theme changes (dark/light + background), and first paint.
+        // Performance-critical: NEVER keep a subtree MutationObserver on #root after first paint,
+        // and always debounce theme style reads so we never force synchronous layout reflows.
         let bridgeJS = """
         (function() {
             window.addEventListener('error', function(e) {
@@ -61,7 +78,9 @@ struct HubWebView: NSViewRepresentable {
             }
 
             var lastThemeKey = '';
-            function reportTheme() {
+            var themeTimer = null;
+            function reportThemeNow() {
+                themeTimer = null;
                 try {
                     var docEl = document.documentElement;
                     var cls = (docEl && docEl.className) ? String(docEl.className) : '';
@@ -88,41 +107,62 @@ struct HubWebView: NSViewRepresentable {
                 } catch(_) {}
             }
 
+            function scheduleReportTheme() {
+                if (themeTimer) return;
+                themeTimer = setTimeout(function() {
+                    if (window.requestAnimationFrame) {
+                        window.requestAnimationFrame(reportThemeNow);
+                    } else {
+                        reportThemeNow();
+                    }
+                }, 120);
+            }
+
             var signaledReady = false;
+            var bootObserver = null;
             function checkFirstPaint() {
-                if (signaledReady) return;
+                if (signaledReady) return true;
                 var root = document.getElementById('root');
-                if (root && root.innerHTML && root.innerHTML.length > 60) {
+                if (root && root.childElementCount > 0) {
                     signaledReady = true;
-                    reportTheme();
+                    if (bootObserver) {
+                        bootObserver.disconnect();
+                        bootObserver = null;
+                    }
+                    scheduleReportTheme();
                     try { window.webkit.messageHandlers.hubReady.postMessage(true); } catch(_) {}
+                    return true;
                 }
+                return false;
             }
 
             document.addEventListener('DOMContentLoaded', function() {
-                reportTheme();
-                checkFirstPaint();
+                scheduleReportTheme();
+                if (!checkFirstPaint()) {
+                    try {
+                        var root = document.getElementById('root');
+                        if (root) {
+                            // Only observe direct children of #root until first paint, then immediately disconnect!
+                            bootObserver = new MutationObserver(function() {
+                                checkFirstPaint();
+                            });
+                            bootObserver.observe(root, { childList: true });
+                        }
+                    } catch(_) {}
+                }
                 try {
-                    var root = document.getElementById('root');
-                    if (root) {
-                        var ro = new MutationObserver(function() {
-                            checkFirstPaint();
-                            reportTheme();
-                        });
-                        ro.observe(root, { childList: true, subtree: true });
-                    }
-                    var to = new MutationObserver(function() { reportTheme(); });
+                    var to = new MutationObserver(function() { scheduleReportTheme(); });
                     to.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
                     if (document.body) {
                         to.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
                     }
                 } catch(_) {}
-                setTimeout(reportTheme, 400);
-                setTimeout(reportTheme, 1400);
+                setTimeout(scheduleReportTheme, 500);
+                setTimeout(scheduleReportTheme, 1600);
             });
             if (window.matchMedia) {
                 try {
-                    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', reportTheme);
+                    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', scheduleReportTheme);
                 } catch(_) {}
             }
         })();
@@ -133,11 +173,14 @@ struct HubWebView: NSViewRepresentable {
         config.userContentController.add(context.coordinator, name: "hubTheme")
         config.userContentController.add(context.coordinator, name: "hubReady")
 
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.setValue(false, forKey: "drawsBackground")
+        let webView = InteractiveWKWebView(frame: .zero, configuration: config)
+        // Keep WKWebView opaque (do NOT disable drawsBackground) so WebKit uses the fast
+        // hardware-accelerated CoreAnimation compositing path instead of full-screen alpha blending.
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
-        webView.allowsBackForwardNavigationGestures = true
+        // Disable two-finger swipe navigation so horizontal code scrolling and sidebar clicks never misfire;
+        // ⌘[ and ⌘] remain available for history navigation.
+        webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = true
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15 Antigravity/1.0"
 

@@ -4,7 +4,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="Antigravity"
 EXECUTABLE_NAME="Antigravity"
-VERSION="${APP_VERSION:-1.3.0}"
+VERSION="${APP_VERSION:-1.4.0}"
 EMBED_AGY="${EMBED_AGY:-1}"
 DIST_DIR="$PROJECT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
@@ -34,6 +34,7 @@ SWIFT_FILES=(
     "$PROJECT_DIR/Sources/Antigravity/Services/AgyRuntimeManager.swift"
     "$PROJECT_DIR/Sources/Antigravity/Services/HubProcessManager.swift"
     "$PROJECT_DIR/Sources/Antigravity/Services/UpdateManager.swift"
+    "$PROJECT_DIR/Sources/Antigravity/Services/AppSelfUpdater.swift"
     "$PROJECT_DIR/Sources/Antigravity/Services/SystemIntegration.swift"
     "$PROJECT_DIR/Sources/Antigravity/Services/MenuBarController.swift"
     "$PROJECT_DIR/Sources/Antigravity/State/HubAppController.swift"
@@ -276,7 +277,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>11</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

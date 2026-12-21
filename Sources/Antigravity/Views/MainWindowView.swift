@@ -29,6 +29,22 @@ struct MainWindowView: View {
                     Divider().opacity(0.45)
                 }
 
+                if let appUpdate = controller.availableAppUpdate,
+                   !controller.dismissAppUpdateBanner,
+                   !controller.isApplyingAppUpdate {
+                    AppSelfUpdateBanner(
+                        info: appUpdate,
+                        isDarkChrome: controller.webChromeIsDark,
+                        onUpdateNow: {
+                            Task { await controller.applyAppSelfUpdate(appUpdate) }
+                        },
+                        onDismiss: {
+                            controller.dismissAppUpdateBanner = true
+                        }
+                    )
+                    Divider().opacity(0.45)
+                }
+
                 if let check = controller.updateCheck,
                    check.hasUpdate,
                    !controller.dismissUpdateBanner,
@@ -64,6 +80,7 @@ struct MainWindowView: View {
                     )
                     .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
                     .padding(.bottom, 18)
+                    .allowsHitTesting(false)
                     .transition(.opacity)
             }
         }
@@ -90,7 +107,6 @@ struct MainWindowView: View {
                 title: "Antigravity",
                 subtitle: "正在初始化运行环境...",
                 updateStage: nil,
-                recentLogs: Array(controller.logs.suffix(10)),
                 backgroundColor: chromeBackgroundColor,
                 isDarkChrome: controller.webChromeIsDark
             )
@@ -100,7 +116,6 @@ struct MainWindowView: View {
                 title: "Antigravity",
                 subtitle: msg,
                 updateStage: nil,
-                recentLogs: Array(controller.logs.suffix(10)),
                 backgroundColor: chromeBackgroundColor,
                 isDarkChrome: controller.webChromeIsDark
             )
@@ -110,17 +125,15 @@ struct MainWindowView: View {
                 title: "Antigravity",
                 subtitle: "正在启动本地工作台...",
                 updateStage: nil,
-                recentLogs: Array(controller.logs.suffix(10)),
                 backgroundColor: chromeBackgroundColor,
                 isDarkChrome: controller.webChromeIsDark
             )
 
         case .updating(let msg):
             BrandedSplashView(
-                title: "正在更新内置 CLI & Hub",
+                title: controller.isApplyingAppUpdate ? "正在升级 Antigravity 客户端" : "正在更新内置 CLI & Hub",
                 subtitle: msg,
-                updateStage: controller.updateStage,
-                recentLogs: Array(controller.logs.suffix(12)),
+                updateStage: controller.isApplyingAppUpdate ? nil : controller.updateStage,
                 backgroundColor: chromeBackgroundColor,
                 isDarkChrome: controller.webChromeIsDark
             )
@@ -163,7 +176,6 @@ struct MainWindowView: View {
                         title: "Antigravity",
                         subtitle: "正在载入工作台界面...",
                         updateStage: nil,
-                        recentLogs: Array(controller.logs.suffix(8)),
                         backgroundColor: chromeBackgroundColor,
                         isDarkChrome: controller.webChromeIsDark
                     )
@@ -604,6 +616,9 @@ private struct UnifiedTitleBar: View {
             ActionMenuItem(title: "检查官方 CLI & Hub 更新 (⌘U)") {
                 Task { await controller.checkForCLIUpdate(userInitiated: true) }
             },
+            ActionMenuItem(title: "检查客户端自身更新 (⇧⌘U)") {
+                Task { await controller.checkForAppSelfUpdate(userInitiated: true) }
+            },
             ActionMenuItem(title: "登录 Google 账号 (agy login)") { controller.openLoginInTerminal() },
             ActionMenuItem(title: "查看运行日志 (⌘L)") { controller.showLogsSheet = true },
             .separator(),
@@ -630,6 +645,52 @@ private struct SafariUpdateWarningBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .background(Color.orange.opacity(0.12))
+    }
+}
+
+// MARK: - App Shell Self-Update Banner
+
+private struct AppSelfUpdateBanner: View {
+    let info: AppSelfUpdateInfo
+    let isDarkChrome: Bool
+    let onUpdateNow: () -> Void
+    let onDismiss: () -> Void
+
+    private var badgeIcon: String {
+        switch info.source {
+        case .localBuild: return "hammer.fill"
+        case .gitHubRelease: return "arrow.down.app.fill"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: badgeIcon)
+                .foregroundColor(.green)
+            Text(info.summary)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(isDarkChrome ? Color.white.opacity(0.92) : Color.black.opacity(0.86))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            Button("一键升级并重启") {
+                onUpdateNow()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .controlSize(.small)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(isDarkChrome ? Color.white.opacity(0.7) : Color.black.opacity(0.55))
+            }
+            .buttonStyle(.plain)
+            .help("稍后提醒")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.green.opacity(isDarkChrome ? 0.18 : 0.10))
     }
 }
 
@@ -676,7 +737,6 @@ private struct BrandedSplashView: View {
     let title: String
     let subtitle: String
     let updateStage: UpdateStage?
-    let recentLogs: [String]
     let backgroundColor: Color
     let isDarkChrome: Bool
 
@@ -719,47 +779,58 @@ private struct BrandedSplashView: View {
                     .padding(.top, 4)
             }
 
-            if !recentLogs.isEmpty {
-                VStack(spacing: 8) {
-                    Button(action: {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showDetails.toggle()
-                        }
-                    }) {
-                        HStack(spacing: 4) {
-                            Text(showDetails ? "隐藏运行详情" : "查看运行详情")
-                                .font(.system(size: 11.5))
-                            Image(systemName: showDetails ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 10))
-                        }
-                        .foregroundColor(secondaryFg)
+            VStack(spacing: 8) {
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showDetails.toggle()
                     }
-                    .buttonStyle(.plain)
-
-                    if showDetails {
-                        VStack(alignment: .leading, spacing: 3) {
-                            ForEach(Array(recentLogs.enumerated()), id: \.offset) { _, line in
-                                Text(line)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(secondaryFg)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                        }
-                        .padding(10)
-                        .frame(maxWidth: 540, alignment: .leading)
-                        .background(isDarkChrome ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
-                        .cornerRadius(8)
+                }) {
+                    HStack(spacing: 4) {
+                        Text(showDetails ? "隐藏运行详情" : "查看运行详情")
+                            .font(.system(size: 11.5))
+                        Image(systemName: showDetails ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10))
                     }
+                    .foregroundColor(secondaryFg)
                 }
-                .padding(.top, 4)
+                .buttonStyle(.plain)
+
+                if showDetails {
+                    SplashLogTailView(secondaryFg: secondaryFg, isDarkChrome: isDarkChrome)
+                }
             }
+            .padding(.top, 4)
 
             Spacer()
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(backgroundColor)
+    }
+}
+
+private struct SplashLogTailView: View {
+    @ObservedObject private var logStore = HubLogStore.shared
+    let secondaryFg: Color
+    let isDarkChrome: Bool
+
+    var body: some View {
+        let tail = Array(logStore.entries.suffix(10))
+        if !tail.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(tail.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(secondaryFg)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: 540, alignment: .leading)
+            .background(isDarkChrome ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
+            .cornerRadius(8)
+        }
     }
 }
 
@@ -882,6 +953,69 @@ struct SettingsSheetView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    GroupBox(label: Text("客户端自身自动更新（Antigravity.app）").font(.system(size: 13, weight: .semibold))) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("客户端版本：")
+                                    .foregroundColor(.secondary)
+                                Text("v\(AppSelfUpdater.shared.currentVersion) (Build \(AppSelfUpdater.shared.currentBuild))")
+                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                Spacer()
+                                Button(controller.isCheckingAppUpdate ? "检查中..." : "检查更新") {
+                                    Task { await controller.checkForAppSelfUpdate(userInitiated: true) }
+                                }
+                                .disabled(controller.isCheckingAppUpdate || controller.isApplyingAppUpdate)
+
+                                if let appUpdate = controller.availableAppUpdate {
+                                    Button("升级至 v\(appUpdate.availableVersion)") {
+                                        Task { await controller.applyAppSelfUpdate(appUpdate) }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.green)
+                                    .disabled(controller.isApplyingAppUpdate)
+                                } else if AppSelfUpdater.shared.checkLocalBuild(
+                                    projectPath: controller.preferences.localSourceProjectPath,
+                                    forceIncludeEvenIfSameVersion: true
+                                ) != nil {
+                                    Button("从本地构建重装") {
+                                        Task { await controller.applyAppSelfUpdate(nil) }
+                                    }
+                                    .disabled(controller.isApplyingAppUpdate)
+                                }
+                            }
+
+                            if !controller.appUpdateStatusMessage.isEmpty {
+                                Text(controller.appUpdateStatusMessage)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(controller.availableAppUpdate != nil ? .green : .secondary)
+                            }
+
+                            Text("安装位置：\(AppSelfUpdater.shared.currentAppBundleURL.path)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            HStack {
+                                Text("本地源码目录：")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                Text(controller.preferences.localSourceProjectPath)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Button("选择目录...") {
+                                    controller.chooseLocalSourceProjectDirectory()
+                                }
+                            }
+
+                            Toggle("自动检测本地新构建（./build_app.sh）与 GitHub 客户端新版本", isOn: $controller.preferences.autoCheckAppUpdates)
+                        }
+                        .padding(8)
+                    }
+
                     GroupBox(label: Text("内置 CLI & Hub 自动更新").font(.system(size: 13, weight: .semibold))) {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
@@ -996,7 +1130,7 @@ struct SettingsSheetView: View {
                 .padding(18)
             }
         }
-        .frame(width: 560, height: 575)
+        .frame(width: 580, height: 660)
         .onAppear {
             portText = "\(controller.preferences.preferredPort)"
             launchAtLogin = LaunchAtLoginManager.isEnabled
@@ -1025,6 +1159,7 @@ struct SettingsSheetView: View {
 
 struct LogsSheetView: View {
     @ObservedObject var controller: HubAppController
+    @ObservedObject private var logStore = HubLogStore.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1034,7 +1169,7 @@ struct LogsSheetView: View {
                     .font(.system(size: 15, weight: .semibold))
                 Spacer()
                 Button("复制全部") {
-                    let text = controller.logs.joined(separator: "\n")
+                    let text = logStore.entries.joined(separator: "\n")
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                     controller.showToast("已复制日志到剪贴板")
@@ -1054,7 +1189,7 @@ struct LogsSheetView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(controller.logs.enumerated()), id: \.offset) { _, line in
+                    ForEach(Array(logStore.entries.enumerated()), id: \.offset) { _, line in
                         Text(line)
                             .font(.system(size: 11.5, design: .monospaced))
                             .textSelection(.enabled)

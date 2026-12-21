@@ -154,6 +154,11 @@ struct AntigravityMainApp: App {
             }
 
             CommandGroup(after: .appInfo) {
+                Button("检查客户端自身更新...") {
+                    Task { await controller.checkForAppSelfUpdate(userInitiated: true) }
+                }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
+
                 Button("检查官方 CLI & Hub 更新...") {
                     Task { await controller.checkForCLIUpdate(userInitiated: true) }
                 }

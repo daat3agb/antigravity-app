@@ -9,6 +9,9 @@ struct HubPreferences: Codable, Equatable {
     var recentWorkingDirectories: [String] = []
     var autoCheckUpdates: Bool = true
     var autoUpdateOnLaunch: Bool = false
+    var autoCheckAppUpdates: Bool = true
+    var localSourceProjectPath: String = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("AntigravityApp").path
     var preferSharedLocalCLI: Bool = false
     var keepRunningInMenuBar: Bool = true
     var showCompactTopBar: Bool = true
@@ -64,6 +67,39 @@ enum WebViewCommand: Equatable {
     case clearFind
 }
 
+/// Dedicated observable store for runtime logs so log appends never trigger MainWindowView / WKWebView re-renders.
+@MainActor
+final class HubLogStore: ObservableObject {
+    static let shared = HubLogStore()
+
+    @Published private(set) var entries: [String] = []
+    private let maxEntries = 500
+    private let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    private init() {}
+
+    func append(_ message: String) {
+        let stamp = timeFormatter.string(from: Date())
+        let lines = message.components(separatedBy: .newlines)
+        var added = false
+        for line in lines where !line.trimmingCharacters(in: .whitespaces).isEmpty {
+            entries.append("[\(stamp)] \(line)")
+            added = true
+        }
+        if added && entries.count > maxEntries {
+            entries.removeFirst(entries.count - maxEntries)
+        }
+    }
+
+    func clear() {
+        entries.removeAll()
+    }
+}
+
 @MainActor
 final class HubAppController: ObservableObject {
     static let shared = HubAppController()
@@ -83,7 +119,11 @@ final class HubAppController: ObservableObject {
     @Published var isCheckingUpdate: Bool = false
     @Published var isUpdating: Bool = false
     @Published var dismissUpdateBanner: Bool = false
-    @Published var logs: [String] = []
+    @Published var availableAppUpdate: AppSelfUpdateInfo?
+    @Published var isCheckingAppUpdate: Bool = false
+    @Published var isApplyingAppUpdate: Bool = false
+    @Published var appUpdateStatusMessage: String = ""
+    @Published var dismissAppUpdateBanner: Bool = false
     @Published var showSettingsSheet: Bool = false
     @Published var showLogsSheet: Bool = false
     @Published var showFindBar: Bool = false
@@ -91,7 +131,7 @@ final class HubAppController: ObservableObject {
     @Published var findMatchStatus: String = ""
     @Published var toastMessage: String?
     @Published var webCommandEvent: (id: UUID, command: WebViewCommand)?
-    @Published var webPageTitle: String = "Antigravity"
+    var webPageTitle: String = "Antigravity"
     @Published var webReloadToken: UUID = UUID()
     @Published var webContentReady: Bool = false
     @Published var webIsDark: Bool? = nil
@@ -102,16 +142,10 @@ final class HubAppController: ObservableObject {
 
     private let processManager = HubProcessManager()
     private var periodicUpdateTimer: Timer?
+    private var localBuildWatchTimer: Timer?
     private var toastDismissTask: Task<Void, Never>?
     private var hasBootstrapped = false
     private var pendingLaunchDirectory: String?
-
-    private let maxLogEntries = 500
-    private let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
 
     private init() {
         let osVer = ProcessInfo.processInfo.operatingSystemVersion
@@ -191,6 +225,7 @@ final class HubAppController: ObservableObject {
             await bootstrapAndStartHub()
         }
         setupPeriodicUpdateTimer()
+        setupLocalBuildWatchTimer()
     }
 
     func applyGlobalHotkeyPreference() {
@@ -282,11 +317,17 @@ final class HubAppController: ObservableObject {
 
             startHubProcess(binaryURL: info.binaryURL)
 
-            // Non-blocking background update check after Hub starts
+            // Non-blocking background update checks after Hub starts
             if preferences.autoCheckUpdates {
                 Task {
                     try? await Task.sleep(nanoseconds: 2_500_000_000)
                     await checkForCLIUpdate(userInitiated: false)
+                }
+            }
+            if preferences.autoCheckAppUpdates {
+                Task {
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    await checkForAppSelfUpdate(userInitiated: false)
                 }
             }
         }
@@ -322,6 +363,8 @@ final class HubAppController: ObservableObject {
         Task { @MainActor in
             self.periodicUpdateTimer?.invalidate()
             self.periodicUpdateTimer = nil
+            self.localBuildWatchTimer?.invalidate()
+            self.localBuildWatchTimer = nil
         }
     }
 
@@ -435,6 +478,155 @@ final class HubAppController: ObservableObject {
     func installOfficialCLIFromScratch() {
         Task {
             await performCLIUpdate(restartHubAfter: true)
+        }
+    }
+
+    // MARK: - App Shell Self-Update (Local Build & GitHub Releases)
+
+    func checkForAppSelfUpdate(userInitiated: Bool) async {
+        guard !isCheckingAppUpdate && !isApplyingAppUpdate else { return }
+        isCheckingAppUpdate = true
+        defer {
+            isCheckingAppUpdate = false
+            MenuBarController.shared.refreshMenu()
+        }
+
+        // 1. Prefer checking local build directory first (instant self-upgrade after `./build_app.sh`)
+        if let localInfo = AppSelfUpdater.shared.checkLocalBuild(projectPath: preferences.localSourceProjectPath) {
+            let changed = availableAppUpdate != localInfo
+            availableAppUpdate = localInfo
+            appUpdateStatusMessage = localInfo.summary
+            if changed {
+                dismissAppUpdateBanner = false
+                appendLog(localInfo.summary)
+            }
+            if userInitiated {
+                showToast(localInfo.summary)
+            }
+            return
+        }
+
+        // 2. Check GitHub Releases (`daat3agb/antigravity-app`)
+        if userInitiated {
+            appendLog("正在检查客户端外壳更新（本地构建 & GitHub Releases）...")
+        }
+        let ghResult = await AppSelfUpdater.shared.checkGitHubRelease()
+        switch ghResult {
+        case .success(let remoteInfo):
+            if let info = remoteInfo {
+                let changed = availableAppUpdate != info
+                availableAppUpdate = info
+                appUpdateStatusMessage = info.summary
+                if changed {
+                    dismissAppUpdateBanner = false
+                    appendLog(info.summary)
+                }
+                if userInitiated {
+                    showToast(info.summary)
+                }
+            } else {
+                availableAppUpdate = nil
+                let msg = "客户端已是最新版本 v\(AppSelfUpdater.shared.currentVersion) (Build \(AppSelfUpdater.shared.currentBuild))"
+                appUpdateStatusMessage = msg
+                if userInitiated {
+                    appendLog(msg)
+                    showToast(msg)
+                }
+            }
+        case .failure(let err):
+            appUpdateStatusMessage = err.localizedDescription
+            if userInitiated {
+                appendLog("检查客户端更新失败：\(err.localizedDescription)")
+                showToast("检查客户端更新失败")
+            }
+        }
+    }
+
+    func applyAppSelfUpdate(_ info: AppSelfUpdateInfo? = nil) async {
+        guard !isApplyingAppUpdate else { return }
+        let targetInfo: AppSelfUpdateInfo? = info
+            ?? availableAppUpdate
+            ?? AppSelfUpdater.shared.checkLocalBuild(
+                projectPath: preferences.localSourceProjectPath,
+                forceIncludeEvenIfSameVersion: true
+            )
+        guard let updateInfo = targetInfo else {
+            showToast("未找到可用的客户端更新包或本地构建")
+            return
+        }
+
+        isApplyingAppUpdate = true
+        dismissAppUpdateBanner = true
+        showSettingsSheet = false
+        state = .updating("正在准备升级客户端至 v\(updateInfo.availableVersion)...")
+        appendLog("开始客户端自身升级：\(updateInfo.summary)")
+        MenuBarController.shared.refreshMenu()
+
+        let result = await AppSelfUpdater.shared.applyUpdate(updateInfo) { [weak self] stepMsg in
+            Task { @MainActor in
+                self?.state = .updating(stepMsg)
+                self?.appendLog(stepMsg)
+            }
+        }
+
+        switch result {
+        case .success:
+            appendLog("更新助手已就绪，正在退出旧版并自动启动新版 Antigravity...")
+            // Gracefully terminate so detached updater swaps /Applications/Antigravity.app and relaunches
+            AppDelegate.isQuitting = true
+            NSApp.terminate(nil)
+
+        case .failure(let error):
+            isApplyingAppUpdate = false
+            appendLog("客户端升级失败：\(error.localizedDescription)")
+            showToast("客户端升级失败：\(error.localizedDescription)")
+            // Restore Hub cleanly if still alive or restart
+            if processManager.isRunning, let url = currentHubURL {
+                state = .running(url: url, port: currentPort)
+                webContentReady = true
+            } else {
+                startHubProcess()
+            }
+            MenuBarController.shared.refreshMenu()
+        }
+    }
+
+    func chooseLocalSourceProjectDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "选择 Antigravity 源码工程目录（包含 dist/Antigravity.app）"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if FileManager.default.fileExists(atPath: preferences.localSourceProjectPath) {
+            panel.directoryURL = URL(fileURLWithPath: preferences.localSourceProjectPath)
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            preferences.localSourceProjectPath = url.path
+            Task { await checkForAppSelfUpdate(userInitiated: true) }
+        }
+    }
+
+    private func setupLocalBuildWatchTimer() {
+        localBuildWatchTimer?.invalidate()
+        // Lightweight 15-second stat check on local dist/Antigravity.app so finishing `./build_app.sh`
+        // inside Antigravity immediately surfaces the 1-click self-update banner.
+        localBuildWatchTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self = self,
+                      self.preferences.autoCheckAppUpdates,
+                      !self.isApplyingAppUpdate,
+                      !self.isUpdating else { return }
+                if let localInfo = AppSelfUpdater.shared.checkLocalBuild(projectPath: self.preferences.localSourceProjectPath) {
+                    if self.availableAppUpdate != localInfo {
+                        self.availableAppUpdate = localInfo
+                        self.appUpdateStatusMessage = localInfo.summary
+                        self.dismissAppUpdateBanner = false
+                        self.appendLog(localInfo.summary)
+                        MenuBarController.shared.refreshMenu()
+                    }
+                }
+            }
         }
     }
 
@@ -634,18 +826,11 @@ final class HubAppController: ObservableObject {
     }
 
     func appendLog(_ message: String) {
-        let stamp = timeFormatter.string(from: Date())
-        let lines = message.components(separatedBy: .newlines)
-        for line in lines where !line.trimmingCharacters(in: .whitespaces).isEmpty {
-            logs.append("[\(stamp)] \(line)")
-        }
-        if logs.count > maxLogEntries {
-            logs.removeFirst(logs.count - maxLogEntries)
-        }
+        HubLogStore.shared.append(message)
     }
 
     func clearLogs() {
-        logs.removeAll()
+        HubLogStore.shared.clear()
     }
 
     func showToast(_ message: String) {
@@ -664,8 +849,13 @@ final class HubAppController: ObservableObject {
         // Check every 6 hours while app stays open
         periodicUpdateTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self = self, self.preferences.autoCheckUpdates else { return }
-                await self.checkForCLIUpdate(userInitiated: false)
+                guard let self = self else { return }
+                if self.preferences.autoCheckUpdates {
+                    await self.checkForCLIUpdate(userInitiated: false)
+                }
+                if self.preferences.autoCheckAppUpdates {
+                    await self.checkForAppSelfUpdate(userInitiated: false)
+                }
             }
         }
     }

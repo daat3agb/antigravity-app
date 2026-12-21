@@ -9,7 +9,7 @@
 ## 安装与系统前提
 
 1. **系统要求**：macOS 12.0+（macOS 12 Monterey 请先通过「系统偏好设置 → 软件更新」安装 **Safari 17** 更新，本应用会自动加载系统中的 Safari 17 新版 WebKit 引擎）。
-2. **下载安装**：前往 **[Releases](../../releases/latest)** 下载 `Antigravity-1.3.0-macOS12-x86_64.dmg`，双击打开并将 **Antigravity** 拖入 **Applications** 文件夹即可。
+2. **下载安装**：前往 **[Releases](../../releases/latest)** 下载 `Antigravity-1.4.0-macOS12-x86_64.dmg`，双击打开并将 **Antigravity** 拖入 **Applications** 文件夹即可。
 3. **首次打开**：如 macOS 提示未验证开发者，右键应用选择「打开」或在「系统偏好设置 → 安全性与隐私」中允许。
 
 ## 核心特性
@@ -17,6 +17,7 @@
 - **壳与内核分离，安全自动更新**
   - `.dmg` 安装包内置 `agy` 作为只读种子（`Contents/Resources/seed/agy`），首次启动时自动初始化到用户可写目录 `~/Library/Application Support/Antigravity/bin/agy`，后续更新绝不破坏 `.app` 代码签名。
   - 启动及后台每 6 小时自动检测官方 CLI & Hub 更新，支持顶部横幅一键热更新（优雅停止服务 → `agy update` 同步 → 重启工作台），也可选择启动时自动静默更新或一键软链到终端 `~/.local/bin/agy`。
+  - **客户端外壳自身一键自动更新**：支持实时检测本地源码构建产物（`~/AntigravityApp/dist/Antigravity.app`）与 GitHub Releases 轻量更新包（~1.5 MB `.zip`），校验签名后原子替换 `/Applications/Antigravity.app` 并自动重启，无需手动重装 DMG。
 - **原生 macOS 桌面体验**
   - 单层融合标题栏 + 沉浸模式（`⌥⌘T`），深浅色主题与冷启动画面精确同步，完整支持 Hub「跟随系统 / 浅色 / 深色」。
   - 全局快捷键一键呼出 / 隐藏窗口（`⌥⌘A`，无需辅助功能权限）、顶部菜单栏常驻后台运行、开机自动启动开关、窗口位置与尺寸记忆。
@@ -36,7 +37,7 @@
 | `⌘R` / `⇧⌘R` | 刷新页面 / 重启本地 `agy --hub` 服务 |
 | `⌥⌘T` | 隐藏 / 显示顶部融合标题栏 |
 | `⌘O` | 切换工作目录 |
-| `⌘U` | 检查官方 CLI & Hub 更新 |
+| `⌘U` / `⇧⌘U` | 检查官方 CLI & Hub 更新 / 检查客户端外壳更新 |
 | `⌘L` | 查看运行日志 |
 | `⌘,` | 打开设置 |
 
@@ -48,6 +49,9 @@
 # 一体化打包（默认内嵌当前本机 agy 作为只读种子）
 ./build_app.sh
 ./build_dmg.sh
+
+# 生成用于应用内在线自更新的轻量外壳压缩包（~1.5 MB）
+./build_update_zip.sh
 
 # 轻量瘦包模式（不含 agy 二进制，约 2 MB，首次启动自动复用或下载官方 CLI）
 EMBED_AGY=0 ./build_app.sh

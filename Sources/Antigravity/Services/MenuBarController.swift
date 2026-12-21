@@ -71,6 +71,16 @@ final class MenuBarController: NSObject {
         showItem.target = self
         menu.addItem(showItem)
 
+        if let appUpdate = controller.availableAppUpdate {
+            let appUpItem = NSMenuItem(
+                title: "升级客户端至 v\(appUpdate.availableVersion) 并重启",
+                action: #selector(performAppSelfUpdate),
+                keyEquivalent: ""
+            )
+            appUpItem.target = self
+            menu.addItem(appUpItem)
+        }
+
         if controller.updateCheck?.hasUpdate == true, let latest = controller.updateCheck?.latestVersion {
             let updateNow = NSMenuItem(title: "立即更新至 v\(latest) 并重启 Hub", action: #selector(performUpdateNow), keyEquivalent: "")
             updateNow.target = self
@@ -80,6 +90,10 @@ final class MenuBarController: NSObject {
         let checkItem = NSMenuItem(title: "检查官方 CLI & Hub 更新", action: #selector(checkUpdates), keyEquivalent: "")
         checkItem.target = self
         menu.addItem(checkItem)
+
+        let checkAppItem = NSMenuItem(title: "检查客户端自身更新", action: #selector(checkAppUpdates), keyEquivalent: "")
+        checkAppItem.target = self
+        menu.addItem(checkAppItem)
 
         let restartItem = NSMenuItem(title: "重启 Hub 服务", action: #selector(restartHub), keyEquivalent: "")
         restartItem.target = self
@@ -122,6 +136,20 @@ final class MenuBarController: NSObject {
         showMainWindow()
         Task {
             await HubAppController.shared.performCLIUpdate(restartHubAfter: true)
+        }
+    }
+
+    @objc private func checkAppUpdates() {
+        showMainWindow()
+        Task {
+            await HubAppController.shared.checkForAppSelfUpdate(userInitiated: true)
+        }
+    }
+
+    @objc private func performAppSelfUpdate() {
+        showMainWindow()
+        Task {
+            await HubAppController.shared.applyAppSelfUpdate()
         }
     }
 
