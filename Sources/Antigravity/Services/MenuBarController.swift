@@ -67,7 +67,10 @@ final class MenuBarController: NSObject {
 
         menu.addItem(.separator())
 
-        let showItem = NSMenuItem(title: "显示 / 隐藏主窗口 (⌥⌘A)", action: #selector(showMainWindow), keyEquivalent: "")
+        let hotkeyHint = controller.preferences.enableGlobalHotkey
+            ? " (\(controller.preferences.globalHotkeyPreset.displayLabel))"
+            : ""
+        let showItem = NSMenuItem(title: "显示 / 隐藏主窗口\(hotkeyHint)", action: #selector(showMainWindow), keyEquivalent: "")
         showItem.target = self
         menu.addItem(showItem)
 

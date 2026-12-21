@@ -7,20 +7,44 @@ struct HubPreferences: Codable, Equatable {
     var preferredPort: Int = 4400
     var workingDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
     var recentWorkingDirectories: [String] = []
+    var additionalDirectories: [String] = []
     var autoCheckUpdates: Bool = true
     var autoUpdateOnLaunch: Bool = false
     var autoCheckAppUpdates: Bool = true
     var localSourceProjectPath: String = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("AntigravityApp").path
+        .appendingPathComponent("Documents/antigravity/AntigravityApp").path
     var preferSharedLocalCLI: Bool = false
     var keepRunningInMenuBar: Bool = true
     var showCompactTopBar: Bool = true
     var enableGlobalHotkey: Bool = true
+    var globalHotkeyPreset: GlobalHotkeyPreset = .optionCommandA
     var lastKnownDarkTheme: Bool? = nil
     var lastKnownChromeRGB: String? = nil
 
     private static let storageKey = "Antigravity.Preferences.v1"
     private static let legacyStorageKey = "AntigravityHub.Preferences.v1"
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        preferredPort = try c.decodeIfPresent(Int.self, forKey: .preferredPort) ?? 4400
+        workingDirectory = try c.decodeIfPresent(String.self, forKey: .workingDirectory) ?? home
+        recentWorkingDirectories = try c.decodeIfPresent([String].self, forKey: .recentWorkingDirectories) ?? []
+        additionalDirectories = try c.decodeIfPresent([String].self, forKey: .additionalDirectories) ?? []
+        autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
+        autoUpdateOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .autoUpdateOnLaunch) ?? false
+        autoCheckAppUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckAppUpdates) ?? true
+        localSourceProjectPath = try c.decodeIfPresent(String.self, forKey: .localSourceProjectPath) ?? "\(home)/Documents/antigravity/AntigravityApp"
+        preferSharedLocalCLI = try c.decodeIfPresent(Bool.self, forKey: .preferSharedLocalCLI) ?? false
+        keepRunningInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .keepRunningInMenuBar) ?? true
+        showCompactTopBar = try c.decodeIfPresent(Bool.self, forKey: .showCompactTopBar) ?? true
+        enableGlobalHotkey = try c.decodeIfPresent(Bool.self, forKey: .enableGlobalHotkey) ?? true
+        globalHotkeyPreset = try c.decodeIfPresent(GlobalHotkeyPreset.self, forKey: .globalHotkeyPreset) ?? .optionCommandA
+        lastKnownDarkTheme = try c.decodeIfPresent(Bool.self, forKey: .lastKnownDarkTheme)
+        lastKnownChromeRGB = try c.decodeIfPresent(String.self, forKey: .lastKnownChromeRGB)
+    }
 
     static func load() -> HubPreferences {
         let data = UserDefaults.standard.data(forKey: storageKey)
@@ -229,11 +253,15 @@ final class HubAppController: ObservableObject {
     }
 
     func applyGlobalHotkeyPreference() {
-        GlobalHotkeyManager.shared.setEnabled(preferences.enableGlobalHotkey) { [weak self] in
+        GlobalHotkeyManager.shared.setEnabled(
+            preferences.enableGlobalHotkey,
+            preset: preferences.globalHotkeyPreset
+        ) { [weak self] in
             Task { @MainActor in
                 self?.toggleMainWindowVisibility()
             }
         }
+        MenuBarController.shared.refreshMenu()
     }
 
     func toggleMainWindowVisibility() {
@@ -346,7 +374,8 @@ final class HubAppController: ObservableObject {
         processManager.start(
             binaryURL: bin,
             preferredPort: port,
-            workingDirectory: preferences.workingDirectory
+            workingDirectory: preferences.workingDirectory,
+            additionalDirectories: preferences.additionalDirectories
         )
     }
 
@@ -483,6 +512,37 @@ final class HubAppController: ObservableObject {
 
     // MARK: - App Shell Self-Update (Local Build & GitHub Releases)
 
+    /// Candidate local directories to scan for `dist/Antigravity.app` (configured source path + active workspace + additional dirs).
+    var localBuildSearchCandidates: [String] {
+        var paths: [String] = [
+            preferences.localSourceProjectPath,
+            preferences.workingDirectory
+        ]
+        paths.append(contentsOf: preferences.additionalDirectories)
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        paths.append("\(home)/Documents/antigravity/AntigravityApp")
+        paths.append("\(home)/AntigravityApp")
+        var seen = Set<String>()
+        return paths.filter { p in
+            let std = (p as NSString).standardizingPath
+            guard !std.isEmpty && !seen.contains(std) else { return false }
+            seen.insert(std)
+            return true
+        }
+    }
+
+    func findLocalBuildUpdate(forceIncludeEvenIfSameVersion: Bool = false) -> AppSelfUpdateInfo? {
+        for candidate in localBuildSearchCandidates {
+            if let info = AppSelfUpdater.shared.checkLocalBuild(
+                projectPath: candidate,
+                forceIncludeEvenIfSameVersion: forceIncludeEvenIfSameVersion
+            ) {
+                return info
+            }
+        }
+        return nil
+    }
+
     func checkForAppSelfUpdate(userInitiated: Bool) async {
         guard !isCheckingAppUpdate && !isApplyingAppUpdate else { return }
         isCheckingAppUpdate = true
@@ -491,8 +551,8 @@ final class HubAppController: ObservableObject {
             MenuBarController.shared.refreshMenu()
         }
 
-        // 1. Prefer checking local build directory first (instant self-upgrade after `./build_app.sh`)
-        if let localInfo = AppSelfUpdater.shared.checkLocalBuild(projectPath: preferences.localSourceProjectPath) {
+        // 1. Prefer checking local build directories first (instant self-upgrade after `./build_app.sh`)
+        if let localInfo = findLocalBuildUpdate(forceIncludeEvenIfSameVersion: false) {
             let changed = availableAppUpdate != localInfo
             availableAppUpdate = localInfo
             appUpdateStatusMessage = localInfo.summary
@@ -546,10 +606,7 @@ final class HubAppController: ObservableObject {
         guard !isApplyingAppUpdate else { return }
         let targetInfo: AppSelfUpdateInfo? = info
             ?? availableAppUpdate
-            ?? AppSelfUpdater.shared.checkLocalBuild(
-                projectPath: preferences.localSourceProjectPath,
-                forceIncludeEvenIfSameVersion: true
-            )
+            ?? findLocalBuildUpdate(forceIncludeEvenIfSameVersion: true)
         guard let updateInfo = targetInfo else {
             showToast("未找到可用的客户端更新包或本地构建")
             return
@@ -617,7 +674,7 @@ final class HubAppController: ObservableObject {
                       self.preferences.autoCheckAppUpdates,
                       !self.isApplyingAppUpdate,
                       !self.isUpdating else { return }
-                if let localInfo = AppSelfUpdater.shared.checkLocalBuild(projectPath: self.preferences.localSourceProjectPath) {
+                if let localInfo = self.findLocalBuildUpdate(forceIncludeEvenIfSameVersion: false) {
                     if self.availableAppUpdate != localInfo {
                         self.availableAppUpdate = localInfo
                         self.appUpdateStatusMessage = localInfo.summary
@@ -631,6 +688,50 @@ final class HubAppController: ObservableObject {
     }
 
     // MARK: - Actions & Helpers
+
+    func chooseAdditionalDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "选择要附加到当前工作区的额外目录 (--add-dir)"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = URL(fileURLWithPath: preferences.workingDirectory)
+        if panel.runModal() == .OK {
+            var addedNames: [String] = []
+            let primaryStd = (preferences.workingDirectory as NSString).standardizingPath
+            for url in panel.urls {
+                let std = (url.path as NSString).standardizingPath
+                guard std != primaryStd, !preferences.additionalDirectories.contains(std) else { continue }
+                preferences.additionalDirectories.append(std)
+                addedNames.append(url.lastPathComponent)
+            }
+            if !addedNames.isEmpty {
+                appendLog("已附加工作区目录：\(addedNames.joined(separator: ", "))")
+                showToast("已附加 \(addedNames.joined(separator: "、"))，正在重启工作台...")
+                restartHub()
+            }
+        }
+    }
+
+    func removeAdditionalDirectory(_ path: String) {
+        let std = (path as NSString).standardizingPath
+        preferences.additionalDirectories.removeAll { ($0 as NSString).standardizingPath == std }
+        let name = URL(fileURLWithPath: std).lastPathComponent
+        appendLog("已移除附加目录：\(name)")
+        showToast("已移除附加目录：\(name)")
+        restartHub()
+    }
+
+    func openSelfUpdateLogIfPresent() {
+        let logURL = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("antigravity-self-update.log")
+        if FileManager.default.fileExists(atPath: logURL.path) {
+            NSWorkspace.shared.open(logURL)
+        } else {
+            showToast("暂无客户端自更新日志")
+        }
+    }
 
     func chooseWorkingDirectory() {
         let panel = NSOpenPanel()

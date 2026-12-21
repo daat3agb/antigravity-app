@@ -489,6 +489,14 @@ private struct UnifiedTitleBar: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundColor(primaryFg)
                     .lineLimit(1)
+                if !controller.preferences.additionalDirectories.isEmpty {
+                    Text("+\(controller.preferences.additionalDirectories.count)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundColor(.accentColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.16)))
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundColor(iconFg.opacity(0.8))
@@ -498,11 +506,16 @@ private struct UnifiedTitleBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("切换工作目录：\(controller.preferences.workingDirectory)")
+        .help("切换主工作目录或附加额外目录：\(controller.preferences.workingDirectory)")
     }
 
     private func showWorkspacePopup() {
         var items: [NSMenuItem] = []
+
+        let recentHeader = NSMenuItem(title: "主工作目录（最近使用）", action: nil, keyEquivalent: "")
+        recentHeader.isEnabled = false
+        items.append(recentHeader)
+
         for dir in controller.preferences.recentWorkingDirectories {
             let name = URL(fileURLWithPath: dir).lastPathComponent
             let title = (dir == controller.preferences.workingDirectory) ? "✓ \(name)" : "   \(name)"
@@ -512,12 +525,29 @@ private struct UnifiedTitleBar: View {
                 }
             })
         }
-        if !items.isEmpty {
-            items.append(.separator())
-        }
-        items.append(ActionMenuItem(title: "选择其他文件夹...") {
+
+        items.append(.separator())
+        items.append(ActionMenuItem(title: "切换主工作目录...") {
             controller.chooseWorkingDirectory()
         })
+        items.append(ActionMenuItem(title: "附加额外目录到工作区 (--add-dir)...") {
+            controller.chooseAdditionalDirectory()
+        })
+
+        if !controller.preferences.additionalDirectories.isEmpty {
+            items.append(.separator())
+            let extraHeader = NSMenuItem(title: "已附加目录（点击移除）", action: nil, keyEquivalent: "")
+            extraHeader.isEnabled = false
+            items.append(extraHeader)
+
+            for extra in controller.preferences.additionalDirectories {
+                let name = URL(fileURLWithPath: extra).lastPathComponent
+                items.append(ActionMenuItem(title: "✕  \(name)") {
+                    controller.removeAdditionalDirectory(extra)
+                })
+            }
+        }
+
         NativePopupHelper.showMenu(items)
     }
 
@@ -917,11 +947,28 @@ private struct ErrorRecoveryView: View {
     }
 }
 
-// MARK: - Settings Sheet
+// MARK: - Settings Sheet (Native macOS Tabbed Panels)
+
+private enum SettingsTab: String, CaseIterable, Identifiable {
+    case general = "通用"
+    case updates = "更新"
+    case advanced = "高级"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .general: return "gearshape"
+        case .updates: return "arrow.triangle.2.circlepath.circle"
+        case .advanced: return "wrench.and.screwdriver"
+        }
+    }
+}
 
 struct SettingsSheetView: View {
     @ObservedObject var controller: HubAppController
     @Environment(\.dismiss) private var dismiss
+    @State private var selectedTab: SettingsTab = .general
     @State private var portText: String = ""
     @State private var launchAtLogin: Bool = LaunchAtLoginManager.isEnabled
     @State private var showResetDataConfirm: Bool = false
@@ -936,9 +983,31 @@ struct SettingsSheetView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // Header + macOS Preferences-style top tabs
             HStack {
                 Text("Antigravity 设置")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15.5, weight: .semibold))
+                Spacer()
+                HStack(spacing: 4) {
+                    ForEach(SettingsTab.allCases) { tab in
+                        Button(action: { selectedTab = tab }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 11.5))
+                                Text(tab.rawValue)
+                                    .font(.system(size: 12, weight: selectedTab == tab ? .semibold : .regular))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(selectedTab == tab ? Color.accentColor.opacity(0.16) : Color.clear)
+                            )
+                            .foregroundColor(selectedTab == tab ? .accentColor : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 Spacer()
                 Button("完成") {
                     applyPortIfValid()
@@ -947,190 +1016,25 @@ struct SettingsSheetView: View {
                 .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
 
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    GroupBox(label: Text("客户端自身自动更新（Antigravity.app）").font(.system(size: 13, weight: .semibold))) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("客户端版本：")
-                                    .foregroundColor(.secondary)
-                                Text("v\(AppSelfUpdater.shared.currentVersion) (Build \(AppSelfUpdater.shared.currentBuild))")
-                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                Spacer()
-                                Button(controller.isCheckingAppUpdate ? "检查中..." : "检查更新") {
-                                    Task { await controller.checkForAppSelfUpdate(userInitiated: true) }
-                                }
-                                .disabled(controller.isCheckingAppUpdate || controller.isApplyingAppUpdate)
-
-                                if let appUpdate = controller.availableAppUpdate {
-                                    Button("升级至 v\(appUpdate.availableVersion)") {
-                                        Task { await controller.applyAppSelfUpdate(appUpdate) }
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.green)
-                                    .disabled(controller.isApplyingAppUpdate)
-                                } else if AppSelfUpdater.shared.checkLocalBuild(
-                                    projectPath: controller.preferences.localSourceProjectPath,
-                                    forceIncludeEvenIfSameVersion: true
-                                ) != nil {
-                                    Button("从本地构建重装") {
-                                        Task { await controller.applyAppSelfUpdate(nil) }
-                                    }
-                                    .disabled(controller.isApplyingAppUpdate)
-                                }
-                            }
-
-                            if !controller.appUpdateStatusMessage.isEmpty {
-                                Text(controller.appUpdateStatusMessage)
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(controller.availableAppUpdate != nil ? .green : .secondary)
-                            }
-
-                            Text("安装位置：\(AppSelfUpdater.shared.currentAppBundleURL.path)")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-
-                            HStack {
-                                Text("本地源码目录：")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(.secondary)
-                                Text(controller.preferences.localSourceProjectPath)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer()
-                                Button("选择目录...") {
-                                    controller.chooseLocalSourceProjectDirectory()
-                                }
-                            }
-
-                            Toggle("自动检测本地新构建（./build_app.sh）与 GitHub 客户端新版本", isOn: $controller.preferences.autoCheckAppUpdates)
-                        }
-                        .padding(8)
-                    }
-
-                    GroupBox(label: Text("内置 CLI & Hub 自动更新").font(.system(size: 13, weight: .semibold))) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("当前版本：")
-                                    .foregroundColor(.secondary)
-                                Text(versionSummary)
-                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                Spacer()
-                                Button(controller.isCheckingUpdate ? "检查中..." : "检查更新") {
-                                    Task { await controller.checkForCLIUpdate(userInitiated: true) }
-                                }
-                                .disabled(controller.isCheckingUpdate || controller.isUpdating)
-
-                                Button("立即更新") {
-                                    dismiss()
-                                    Task { await controller.performCLIUpdate(restartHubAfter: true) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(controller.isUpdating)
-                            }
-
-                            if let check = controller.updateCheck {
-                                Text(check.message)
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(check.hasUpdate ? .accentColor : .secondary)
-                            }
-
-                            if let bin = controller.activeBinaryURL {
-                                Text("运行路径：\(bin.path)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(.secondary)
-                                    .textSelection(.enabled)
-                            }
-
-                            Divider()
-
-                            Toggle("启动及后台定期自动检查官方 CLI & Hub 更新", isOn: $controller.preferences.autoCheckUpdates)
-                            Toggle("启动应用时若有新版自动静默更新后再进入", isOn: $controller.preferences.autoUpdateOnLaunch)
-                            Toggle("优先共享系统 ~/.local/bin/agy（否则使用应用独立托管目录）", isOn: $controller.preferences.preferSharedLocalCLI)
-
-                            HStack(spacing: 10) {
-                                Button("将内置 CLI 软链到终端 (~/.local/bin/agy)") {
-                                    controller.linkCLIToUserLocal()
-                                }
-                                Button("登录 Google 账号 (agy login)") {
-                                    controller.openLoginInTerminal()
-                                }
-                            }
-                            .padding(.top, 2)
-                        }
-                        .padding(8)
-                    }
-
-                    GroupBox(label: Text("本地服务与桌面外观").font(.system(size: 13, weight: .semibold))) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("首选本地端口：")
-                                TextField("4400", text: $portText)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 90)
-                                Text("（被占用时自动分配空闲端口）")
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                            }
-
-                            HStack {
-                                Text("默认工作目录：")
-                                Text(controller.preferences.workingDirectory)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer()
-                                Button("选择目录...") {
-                                    controller.chooseWorkingDirectory()
-                                }
-                            }
-
-                            Toggle("关闭主窗口时隐藏到顶部菜单栏后台运行", isOn: $controller.preferences.keepRunningInMenuBar)
-                            Toggle("显示顶部融合标题栏（隐藏后按 ⌥⌘T 可恢复）", isOn: $controller.preferences.showCompactTopBar)
-                            Toggle("启用全局快捷键呼出 / 隐藏窗口（⌥⌘A）", isOn: $controller.preferences.enableGlobalHotkey)
-                                .onChange(of: controller.preferences.enableGlobalHotkey) { _ in
-                                    controller.applyGlobalHotkeyPreference()
-                                }
-                            Toggle("登录 macOS 时自动启动 Antigravity", isOn: $launchAtLogin)
-                                .onChange(of: launchAtLogin) { newValue in
-                                    if !LaunchAtLoginManager.setEnabled(newValue) {
-                                        launchAtLogin = LaunchAtLoginManager.isEnabled
-                                        controller.showToast("请先将 Antigravity.app 安装到「应用程序」再开启自启")
-                                    }
-                                }
-
-                            Divider()
-
-                            HStack(spacing: 10) {
-                                Button("清除网页缓存") {
-                                    controller.clearWebCache(includeAllSiteData: false)
-                                }
-                                .help("清理前端缓存并刷新页面，保留登录状态")
-
-                                Button("重置全部网页数据...") {
-                                    showResetDataConfirm = true
-                                }
-                                .help("清除所有网页缓存、LocalStorage 与登录 Cookie 并重启工作台")
-                            }
-                            .padding(.top, 2)
-                        }
-                        .padding(8)
+                VStack(alignment: .leading, spacing: 14) {
+                    switch selectedTab {
+                    case .general:
+                        generalTabContent
+                    case .updates:
+                        updatesTabContent
+                    case .advanced:
+                        advancedTabContent
                     }
                 }
                 .padding(18)
             }
         }
-        .frame(width: 580, height: 660)
+        .frame(width: 580, height: 470)
         .onAppear {
             portText = "\(controller.preferences.preferredPort)"
             launchAtLogin = LaunchAtLoginManager.isEnabled
@@ -1143,6 +1047,272 @@ struct SettingsSheetView: View {
             }
         } message: {
             Text("将清除内置浏览器的所有缓存、本地存储与 Cookie 并重启工作台（不影响本地代码文件与 CLI 配置）。")
+        }
+    }
+
+    private var generalTabContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox(label: Text("工作区目录（支持多目录 --add-dir）").font(.system(size: 13, weight: .semibold))) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("主目录：")
+                            .foregroundColor(.secondary)
+                        Text(controller.preferences.workingDirectory)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("更改...") {
+                            controller.chooseWorkingDirectory()
+                        }
+                    }
+
+                    Divider()
+
+                    HStack {
+                        Text("附加目录（\(controller.preferences.additionalDirectories.count)）：")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button("添加目录...") {
+                            controller.chooseAdditionalDirectory()
+                        }
+                    }
+
+                    if controller.preferences.additionalDirectories.isEmpty {
+                        Text("未附加额外目录。添加后，Agent 可在同一工作台内同时访问多个项目仓库。")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(controller.preferences.additionalDirectories, id: \.self) { dir in
+                                HStack(spacing: 8) {
+                                    Image(systemName: "folder.badge.plus")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.accentColor)
+                                    Text(dir)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Button(action: { controller.removeAdditionalDirectory(dir) }) {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("移除此附加目录")
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(8)
+            }
+
+            GroupBox(label: Text("窗口、快捷键与启动").font(.system(size: 13, weight: .semibold))) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("关闭主窗口时隐藏到顶部菜单栏后台运行", isOn: $controller.preferences.keepRunningInMenuBar)
+                    Toggle("显示顶部融合标题栏（隐藏后按 ⌥⌘T 可恢复）", isOn: $controller.preferences.showCompactTopBar)
+
+                    HStack(spacing: 10) {
+                        Toggle("启用全局呼出 / 隐藏快捷键", isOn: $controller.preferences.enableGlobalHotkey)
+                            .onChange(of: controller.preferences.enableGlobalHotkey) { _ in
+                                controller.applyGlobalHotkeyPreference()
+                            }
+                        Spacer()
+                        Picker("", selection: $controller.preferences.globalHotkeyPreset) {
+                            ForEach(GlobalHotkeyPreset.allCases) { preset in
+                                Text(preset.displayLabel).tag(preset)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 110)
+                        .disabled(!controller.preferences.enableGlobalHotkey)
+                        .onChange(of: controller.preferences.globalHotkeyPreset) { _ in
+                            controller.applyGlobalHotkeyPreference()
+                        }
+                    }
+
+                    Toggle("登录 macOS 时自动启动 Antigravity", isOn: $launchAtLogin)
+                        .onChange(of: launchAtLogin) { newValue in
+                            if !LaunchAtLoginManager.setEnabled(newValue) {
+                                launchAtLogin = LaunchAtLoginManager.isEnabled
+                                controller.showToast("请先将 Antigravity.app 安装到「应用程序」再开启自启")
+                            }
+                        }
+                }
+                .padding(8)
+            }
+        }
+    }
+
+    private var updatesTabContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox(label: Text("客户端外壳自动更新（Antigravity.app）").font(.system(size: 13, weight: .semibold))) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("客户端版本：")
+                            .foregroundColor(.secondary)
+                        Text("v\(AppSelfUpdater.shared.currentVersion) (Build \(AppSelfUpdater.shared.currentBuild))")
+                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        Spacer()
+                        Button(controller.isCheckingAppUpdate ? "检查中..." : "检查更新") {
+                            Task { await controller.checkForAppSelfUpdate(userInitiated: true) }
+                        }
+                        .disabled(controller.isCheckingAppUpdate || controller.isApplyingAppUpdate)
+
+                        if let appUpdate = controller.availableAppUpdate {
+                            Button("升级至 v\(appUpdate.availableVersion)") {
+                                Task { await controller.applyAppSelfUpdate(appUpdate) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                            .disabled(controller.isApplyingAppUpdate)
+                        } else if controller.findLocalBuildUpdate(forceIncludeEvenIfSameVersion: true) != nil {
+                            Button("从本地构建重装") {
+                                Task { await controller.applyAppSelfUpdate(nil) }
+                            }
+                            .disabled(controller.isApplyingAppUpdate)
+                        }
+                    }
+
+                    if !controller.appUpdateStatusMessage.isEmpty {
+                        Text(controller.appUpdateStatusMessage)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(controller.availableAppUpdate != nil ? .green : .secondary)
+                    }
+
+                    HStack {
+                        Text("源码目录：")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                        Text(controller.preferences.localSourceProjectPath)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("选择...") {
+                            controller.chooseLocalSourceProjectDirectory()
+                        }
+                        Button("自更新日志") {
+                            controller.openSelfUpdateLogIfPresent()
+                        }
+                    }
+
+                    Toggle("自动检测本地新构建（./build_app.sh）与 GitHub 客户端新版", isOn: $controller.preferences.autoCheckAppUpdates)
+                }
+                .padding(8)
+            }
+
+            GroupBox(label: Text("内置 CLI & Hub 自动更新").font(.system(size: 13, weight: .semibold))) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("当前版本：")
+                            .foregroundColor(.secondary)
+                        Text(versionSummary)
+                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        Spacer()
+                        Button(controller.isCheckingUpdate ? "检查中..." : "检查更新") {
+                            Task { await controller.checkForCLIUpdate(userInitiated: true) }
+                        }
+                        .disabled(controller.isCheckingUpdate || controller.isUpdating)
+
+                        Button("立即更新") {
+                            dismiss()
+                            Task { await controller.performCLIUpdate(restartHubAfter: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(controller.isUpdating)
+                    }
+
+                    if let check = controller.updateCheck {
+                        Text(check.message)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(check.hasUpdate ? .accentColor : .secondary)
+                    }
+
+                    if let bin = controller.activeBinaryURL {
+                        Text("运行路径：\(bin.path)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                    }
+
+                    Divider()
+
+                    Toggle("启动及后台定期自动检查官方 CLI & Hub 更新", isOn: $controller.preferences.autoCheckUpdates)
+                    Toggle("启动应用时若有新版自动静默更新后再进入", isOn: $controller.preferences.autoUpdateOnLaunch)
+                    Toggle("优先共享系统 ~/.local/bin/agy（否则使用应用独立托管目录）", isOn: $controller.preferences.preferSharedLocalCLI)
+                }
+                .padding(8)
+            }
+        }
+    }
+
+    private var advancedTabContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox(label: Text("本地服务与终端集成").font(.system(size: 13, weight: .semibold))) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("首选本地端口：")
+                        TextField("4400", text: $portText)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 90)
+                        Text("（被占用时自动分配空闲端口）")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
+
+                    Text("安装位置：\(AppSelfUpdater.shared.currentAppBundleURL.path)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .textSelection(.enabled)
+
+                    HStack(spacing: 10) {
+                        Button("将内置 CLI 软链到终端 (~/.local/bin/agy)") {
+                            controller.linkCLIToUserLocal()
+                        }
+                        Button("登录 Google 账号 (agy login)") {
+                            controller.openLoginInTerminal()
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(8)
+            }
+
+            GroupBox(label: Text("缓存清理与运行诊断").font(.system(size: 13, weight: .semibold))) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("若网页端样式异常、缓存卡顿或授权状态错乱，可在此快速清理。")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+
+                    HStack(spacing: 10) {
+                        Button("清除网页缓存") {
+                            controller.clearWebCache(includeAllSiteData: false)
+                        }
+                        .help("清理前端缓存并刷新页面，保留登录状态")
+
+                        Button("重置全部网页数据...") {
+                            showResetDataConfirm = true
+                        }
+                        .help("清除所有网页缓存、LocalStorage 与登录 Cookie 并重启工作台")
+
+                        Spacer()
+
+                        Button("查看运行日志 (⌘L)") {
+                            dismiss()
+                            controller.showLogsSheet = true
+                        }
+                    }
+                }
+                .padding(8)
+            }
         }
     }
 

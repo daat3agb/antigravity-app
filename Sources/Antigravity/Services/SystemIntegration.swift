@@ -3,7 +3,41 @@ import AppKit
 import Carbon
 import UserNotifications
 
-// MARK: - Global Hotkey Manager (Option + Command + A)
+// MARK: - Global Hotkey Manager (Customizable Presets)
+
+enum GlobalHotkeyPreset: String, Codable, CaseIterable, Identifiable {
+    case optionCommandA
+    case optionSpace
+    case controlCommandA
+    case controlSpace
+
+    var id: String { rawValue }
+
+    var displayLabel: String {
+        switch self {
+        case .optionCommandA: return "⌥⌘A"
+        case .optionSpace: return "⌥Space"
+        case .controlCommandA: return "⌃⌘A"
+        case .controlSpace: return "⌃Space"
+        }
+    }
+
+    var keyCode: UInt32 {
+        switch self {
+        case .optionCommandA, .controlCommandA: return UInt32(kVK_ANSI_A)
+        case .optionSpace, .controlSpace: return UInt32(kVK_Space)
+        }
+    }
+
+    var modifiers: UInt32 {
+        switch self {
+        case .optionCommandA: return UInt32(cmdKey | optionKey)
+        case .optionSpace: return UInt32(optionKey)
+        case .controlCommandA: return UInt32(cmdKey | controlKey)
+        case .controlSpace: return UInt32(controlKey)
+        }
+    }
+}
 
 /// Registers a system-wide macOS hotkey via Carbon `RegisterEventHotKey` (requires NO Accessibility permissions).
 final class GlobalHotkeyManager {
@@ -11,22 +45,24 @@ final class GlobalHotkeyManager {
 
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
+    private var activePreset: GlobalHotkeyPreset?
     private var onTrigger: (() -> Void)?
 
     private init() {}
 
-    func setEnabled(_ enabled: Bool, onTrigger: @escaping () -> Void) {
+    func setEnabled(_ enabled: Bool, preset: GlobalHotkeyPreset, onTrigger: @escaping () -> Void) {
         self.onTrigger = onTrigger
-        if enabled {
-            registerIfNeeded()
-        } else {
+        if !enabled {
             unregister()
+            return
+        }
+        if activePreset != preset || hotKeyRef == nil {
+            unregister()
+            register(preset: preset)
         }
     }
 
-    private func registerIfNeeded() {
-        guard hotKeyRef == nil else { return }
-
+    private func register(preset: GlobalHotkeyPreset) {
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
@@ -60,17 +96,16 @@ final class GlobalHotkeyManager {
             &eventHandlerRef
         )
 
-        // Option + Command + A (kVK_ANSI_A = 0x00)
         let hotKeyID = EventHotKeyID(signature: OSType(0x41475948), id: 1) // 'AGYH'
-        let modifiers = UInt32(cmdKey | optionKey)
         RegisterEventHotKey(
-            UInt32(kVK_ANSI_A),
-            modifiers,
+            preset.keyCode,
+            preset.modifiers,
             hotKeyID,
             GetApplicationEventTarget(),
             0,
             &hotKeyRef
         )
+        activePreset = preset
     }
 
     func unregister() {
@@ -82,6 +117,7 @@ final class GlobalHotkeyManager {
             RemoveEventHandler(handler)
             eventHandlerRef = nil
         }
+        activePreset = nil
     }
 }
 

@@ -6,7 +6,8 @@ set -euo pipefail
 # so self-updates do not need to re-download the 300MB CLI seed.
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${APP_VERSION:-1.4.0}"
+DEFAULT_VERSION="$(cat "$PROJECT_DIR/VERSION" 2>/dev/null | tr -d '[:space:]' || echo "1.5.0")"
+VERSION="${APP_VERSION:-$DEFAULT_VERSION}"
 ARCH="$(uname -m)"
 DIST_DIR="$PROJECT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/Antigravity.app"

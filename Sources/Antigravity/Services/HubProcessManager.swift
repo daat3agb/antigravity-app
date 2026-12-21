@@ -173,11 +173,12 @@ final class HubProcessManager {
         return false
     }
 
-    /// Starts `agy --hub --hub-port <port>` and waits for HTTP readiness.
+    /// Starts `agy --hub --hub-port <port>` (with optional `--add-dir` folders) and waits for HTTP readiness.
     func start(
         binaryURL: URL,
         preferredPort: Int,
-        workingDirectory: String
+        workingDirectory: String,
+        additionalDirectories: [String] = []
     ) {
         stopSync()
         cleanupStaleOrphanIfAny()
@@ -194,7 +195,16 @@ final class HubProcessManager {
 
         let proc = Process()
         proc.executableURL = binaryURL
-        proc.arguments = ["--hub", "--hub-port", "\(port)"]
+        var args = ["--hub", "--hub-port", "\(port)"]
+        let fm = FileManager.default
+        let primaryStd = (workingDirectory as NSString).standardizingPath
+        for extra in additionalDirectories {
+            let extraStd = (extra as NSString).standardizingPath
+            if !extraStd.isEmpty && extraStd != primaryStd && fm.fileExists(atPath: extraStd) {
+                args.append(contentsOf: ["--add-dir", extraStd])
+            }
+        }
+        proc.arguments = args
 
         var env = ShellEnvLoader.shared.loadEnvironment()
         // Prevent CLI from auto-opening the external browser on launch if respected
@@ -207,7 +217,6 @@ final class HubProcessManager {
         }
         proc.environment = env
 
-        let fm = FileManager.default
         if !workingDirectory.isEmpty && fm.fileExists(atPath: workingDirectory) {
             proc.currentDirectoryURL = URL(fileURLWithPath: workingDirectory)
         } else {
@@ -253,7 +262,7 @@ final class HubProcessManager {
         }
 
         do {
-            emitLog("启动命令：\(binaryURL.path) --hub --hub-port \(port)")
+            emitLog("启动命令：\(binaryURL.path) \(args.joined(separator: " "))")
             try proc.run()
         } catch {
             emitLog("启动 agy --hub 失败：\(error.localizedDescription)")

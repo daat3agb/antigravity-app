@@ -4,7 +4,10 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="Antigravity"
 EXECUTABLE_NAME="Antigravity"
-VERSION="${APP_VERSION:-1.4.0}"
+DEFAULT_VERSION="$(cat "$PROJECT_DIR/VERSION" 2>/dev/null | tr -d '[:space:]' || echo "1.5.0")"
+DEFAULT_BUILD="$(cat "$PROJECT_DIR/BUILD_NUMBER" 2>/dev/null | tr -d '[:space:]' || echo "12")"
+VERSION="${APP_VERSION:-$DEFAULT_VERSION}"
+BUILD_NUM="${APP_BUILD:-$DEFAULT_BUILD}"
 EMBED_AGY="${EMBED_AGY:-1}"
 DIST_DIR="$PROJECT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
@@ -277,7 +280,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>11</string>
+    <string>${BUILD_NUM}</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
