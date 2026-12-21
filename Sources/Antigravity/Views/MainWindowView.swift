@@ -29,40 +29,6 @@ struct MainWindowView: View {
                     Divider().opacity(0.45)
                 }
 
-                if let appUpdate = controller.availableAppUpdate,
-                   !controller.dismissAppUpdateBanner,
-                   !controller.isApplyingAppUpdate {
-                    AppSelfUpdateBanner(
-                        info: appUpdate,
-                        isDarkChrome: controller.webChromeIsDark,
-                        onUpdateNow: {
-                            Task { await controller.applyAppSelfUpdate(appUpdate) }
-                        },
-                        onDismiss: {
-                            controller.dismissAppUpdateBanner = true
-                        }
-                    )
-                    Divider().opacity(0.45)
-                }
-
-                if let check = controller.updateCheck,
-                   check.hasUpdate,
-                   !controller.dismissUpdateBanner,
-                   !controller.isUpdating {
-                    UpdateNotificationBanner(
-                        latestVersion: check.latestVersion ?? "",
-                        currentVersion: check.currentVersion,
-                        isDarkChrome: controller.webChromeIsDark,
-                        onUpdateNow: {
-                            Task { await controller.performCLIUpdate(restartHubAfter: true) }
-                        },
-                        onDismiss: {
-                            controller.dismissUpdateBanner = true
-                        }
-                    )
-                    Divider().opacity(0.45)
-                }
-
                 mainContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -244,8 +210,18 @@ private struct ImmersiveTopStrip: View {
     var body: some View {
         ZStack {
             WindowDragArea()
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
+                if let appUpdate = controller.availableAppUpdate,
+                   !controller.dismissAppUpdateBanner,
+                   !controller.isApplyingAppUpdate {
+                    AppUpdateTitlebarPill(
+                        info: appUpdate,
+                        isDarkChrome: controller.webChromeIsDark,
+                        onUpdateNow: { Task { await controller.applyAppSelfUpdate(appUpdate) } },
+                        onDismiss: { controller.dismissAppUpdateBanner = true }
+                    )
+                }
                 if hovering {
                     Button(action: {
                         controller.preferences.showCompactTopBar = true
@@ -265,10 +241,10 @@ private struct ImmersiveTopStrip: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .padding(.trailing, 10)
                     .transition(.opacity)
                 }
             }
+            .padding(.trailing, 10)
         }
         .frame(height: 28)
         .background(backgroundColor)
@@ -452,6 +428,18 @@ private struct UnifiedTitleBar: View {
 
                 Spacer(minLength: 16)
 
+                if let appUpdate = controller.availableAppUpdate,
+                   !controller.dismissAppUpdateBanner,
+                   !controller.isApplyingAppUpdate {
+                    AppUpdateTitlebarPill(
+                        info: appUpdate,
+                        isDarkChrome: isDarkChrome,
+                        onUpdateNow: { Task { await controller.applyAppSelfUpdate(appUpdate) } },
+                        onDismiss: { controller.dismissAppUpdateBanner = true }
+                    )
+                    .transition(.opacity)
+                }
+
                 rightActions
             }
             .padding(.trailing, 12)
@@ -556,9 +544,10 @@ private struct UnifiedTitleBar: View {
     }
 
     private var versionBadge: some View {
-        Button(action: {
-            if controller.updateCheck?.hasUpdate == true {
-                Task { await controller.performCLIUpdate(restartHubAfter: true) }
+        let hasCLIUpdate = (controller.updateCheck?.hasUpdate == true) && !controller.dismissUpdateBanner && !controller.isUpdating
+        return Button(action: {
+            if hasCLIUpdate, let check = controller.updateCheck {
+                showCLIUpdatePopup(check: check)
             } else {
                 Task { await controller.checkForCLIUpdate(userInitiated: true) }
             }
@@ -568,35 +557,56 @@ private struct UnifiedTitleBar: View {
                     ProgressView()
                         .scaleEffect(0.48)
                         .frame(width: 10, height: 10)
-                } else if controller.updateCheck?.hasUpdate == true {
+                } else if hasCLIUpdate {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 10.5))
                         .foregroundColor(.accentColor)
                 }
-                Text(versionLabel)
+                Text(versionLabel(hasCLIUpdate: hasCLIUpdate))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundColor(controller.updateCheck?.hasUpdate == true ? .accentColor : iconFg)
+                    .foregroundColor(hasCLIUpdate ? .accentColor : iconFg)
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(
                 Capsule()
                     .fill(
-                        controller.updateCheck?.hasUpdate == true
+                        hasCLIUpdate
                             ? Color.accentColor.opacity(0.18)
                             : pillFill
                     )
             )
         }
         .buttonStyle(.plain)
-        .help(controller.updateCheck?.hasUpdate == true ? "发现官方新版本，点击立即更新" : "点击检查官方 CLI & Hub 更新 (⌘U)")
+        .help(hasCLIUpdate ? "官方 CLI & Hub 有新版本，点击查看并升级" : "点击检查官方 CLI & Hub 更新 (⌘U)")
     }
 
-    private var versionLabel: String {
-        if let latest = controller.updateCheck?.latestVersion, controller.updateCheck?.hasUpdate == true {
-            return "更新 v\(latest)"
+    private func versionLabel(hasCLIUpdate: Bool) -> String {
+        if hasCLIUpdate, let latest = controller.updateCheck?.latestVersion {
+            return "CLI 更新 v\(latest)"
         }
         return controller.installedVersion.isEmpty ? "CLI" : "v\(controller.installedVersion)"
+    }
+
+    private func showCLIUpdatePopup(check: CLIUpdateCheckResult) {
+        let latest = check.latestVersion ?? ""
+        let header = NSMenuItem(title: "官方 CLI & Hub 新版本 v\(latest)", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        let sub = NSMenuItem(title: "当前版本：v\(check.currentVersion)", action: nil, keyEquivalent: "")
+        sub.isEnabled = false
+
+        let items: [NSMenuItem] = [
+            header,
+            sub,
+            .separator(),
+            ActionMenuItem(title: "立即更新并重启 Hub") {
+                Task { await controller.performCLIUpdate(restartHubAfter: true) }
+            },
+            ActionMenuItem(title: "稍后提醒") {
+                controller.dismissUpdateBanner = true
+            }
+        ]
+        NativePopupHelper.showMenu(items)
     }
 
     private var rightActions: some View {
@@ -682,86 +692,84 @@ private struct SafariUpdateWarningBanner: View {
     }
 }
 
-// MARK: - App Shell Self-Update Banner
+// MARK: - Compact Titlebar App Self-Update Pill (Plan A: Click to open confirmation menu)
 
-private struct AppSelfUpdateBanner: View {
+private struct AppUpdateTitlebarPill: View {
     let info: AppSelfUpdateInfo
     let isDarkChrome: Bool
     let onUpdateNow: () -> Void
     let onDismiss: () -> Void
 
-    private var badgeIcon: String {
+    private var pillText: String {
         switch info.source {
-        case .localBuild: return "hammer.fill"
-        case .gitHubRelease: return "arrow.down.app.fill"
+        case .localBuild:
+            return "更新 v\(info.availableVersion)"
+        case .gitHubRelease:
+            return "新版 v\(info.availableVersion)"
         }
     }
 
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: badgeIcon)
-                .foregroundColor(.green)
-            Text(info.summary)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundColor(isDarkChrome ? Color.white.opacity(0.92) : Color.black.opacity(0.86))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer()
-            Button("一键升级并重启") {
-                onUpdateNow()
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.green)
-            .controlSize(.small)
-
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(isDarkChrome ? Color.white.opacity(0.7) : Color.black.opacity(0.55))
-            }
-            .buttonStyle(.plain)
-            .help("稍后提醒")
+    private var iconName: String {
+        switch info.source {
+        case .localBuild: return "arrow.up.circle.fill"
+        case .gitHubRelease: return "arrow.down.circle.fill"
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.green.opacity(isDarkChrome ? 0.18 : 0.10))
     }
-}
 
-// MARK: - Update Notification Banner
-
-private struct UpdateNotificationBanner: View {
-    let latestVersion: String
-    let currentVersion: String
-    let isDarkChrome: Bool
-    let onUpdateNow: () -> Void
-    let onDismiss: () -> Void
+    private var tintColor: Color {
+        isDarkChrome
+            ? Color(red: 0.30, green: 0.85, blue: 0.45)
+            : Color(red: 0.12, green: 0.58, blue: 0.24)
+    }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "sparkles")
-                .foregroundColor(.accentColor)
-            Text("官方 Antigravity CLI & Hub 已发布新版本 v\(latestVersion)（当前 v\(currentVersion)）")
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundColor(isDarkChrome ? Color.white.opacity(0.92) : Color.black.opacity(0.86))
-            Spacer()
-            Button("立即更新并重启") {
-                onUpdateNow()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
+        Button(action: { showConfirmationMenu() }) {
+            HStack(spacing: 4.5) {
+                Image(systemName: iconName)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(isDarkChrome ? Color.white.opacity(0.7) : Color.black.opacity(0.55))
+                Text(pillText)
+                    .font(.system(size: 11, weight: .semibold))
             }
-            .buttonStyle(.plain)
-            .help("稍后提醒")
+            .foregroundColor(tintColor)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule()
+                    .fill(Color.green.opacity(isDarkChrome ? 0.18 : 0.12))
+            )
+            .overlay(
+                Capsule()
+                    .stroke(Color.green.opacity(isDarkChrome ? 0.35 : 0.28), lineWidth: 0.75)
+            )
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.accentColor.opacity(isDarkChrome ? 0.20 : 0.10))
+        .buttonStyle(.plain)
+        .help("\(info.summary) — 点击查看并升级")
+    }
+
+    private func showConfirmationMenu() {
+        let titleItem = NSMenuItem(title: info.summary, action: nil, keyEquivalent: "")
+        titleItem.isEnabled = false
+
+        let curItem = NSMenuItem(
+            title: "当前运行：v\(info.currentVersion) (Build \(info.currentBuild))",
+            action: nil,
+            keyEquivalent: ""
+        )
+        curItem.isEnabled = false
+
+        let items: [NSMenuItem] = [
+            titleItem,
+            curItem,
+            .separator(),
+            ActionMenuItem(title: "一键升级并重启") {
+                onUpdateNow()
+            },
+            ActionMenuItem(title: "稍后提醒（隐藏胶囊）") {
+                onDismiss()
+            }
+        ]
+        NativePopupHelper.showMenu(items)
     }
 }
 
